@@ -1614,6 +1614,14 @@ b.Subscribe(ctx, broker.ConsumerConfig{
 })
 ```
 
+Queue delivery is at least once. An unacknowledged job is returned to the queue
+after its visibility timeout, including when a consumer dies while the message
+is marked `processing`. In-process subscriptions renew leases while a handler
+runs; `pkg/client.Worker` also renews leases by default. Keep handlers safe to
+retry because a consumer can finish an external side effect and die before its
+ack reaches the broker. Use a stable message or idempotency key at that side
+effect boundary, and acknowledge only after the work is durably complete.
+
 `BatchWait` is the maximum collection delay. When positive, the subscription
 starts with a short wait, reduces it after full batches, and increases it after
 underfilled timeouts below the ceiling. `/metrics` reports the mean current

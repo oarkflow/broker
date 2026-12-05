@@ -694,6 +694,12 @@ func (s *Subscription) batchOrderKey(batch []Message) string {
 func (s *Subscription) handleBatch(ctx context.Context, msgs []Message) (err error) {
 	deliveries := make([]Delivery, 0, len(msgs))
 	handles := make([]*ackHandle, 0, len(msgs))
+	stopLeaseExtenders := make([]func(), 0, len(msgs))
+	defer func() {
+		for _, stop := range stopLeaseExtenders {
+			stop()
+		}
+	}()
 	activeMessages := make([]Message, 0, len(msgs))
 	for i, m := range msgs {
 		if m.TaskID == "" && m.Headers != nil {
@@ -707,6 +713,7 @@ func (s *Subscription) handleBatch(ctx context.Context, msgs []Message) (err err
 			return fmt.Errorf("mark message %s processing: %w", m.ID, err)
 		}
 		h := &ackHandle{b: s.b, msg: m, queue: s.cfg.Queue, consumer: s.cfg.Name}
+		stopLeaseExtenders = append(stopLeaseExtenders, s.startLeaseExtender(ctx, m))
 		if m.TaskID != "" {
 			run, err := s.b.startTask(ctx, m.TaskID)
 			if err != nil {
@@ -794,6 +801,8 @@ func (s *Subscription) handle(ctx context.Context, m Message) (err error) {
 		return fmt.Errorf("mark message %s processing: %w", m.ID, err)
 	}
 	h := &ackHandle{b: s.b, msg: m, queue: s.cfg.Queue, consumer: s.cfg.Name}
+	stopLeaseExtender := s.startLeaseExtender(ctx, m)
+	defer stopLeaseExtender()
 	d := Delivery{Message: m, ack: h}
 	if m.TaskID == "" && m.Headers != nil {
 		m.TaskID = m.Headers["x-task-id"]
@@ -846,6 +855,40 @@ func (s *Subscription) handle(ctx context.Context, m Message) (err error) {
 	}
 	return nil
 }
+
+// startLeaseExtender keeps work owned while a healthy in-process handler runs.
+// If the process dies, this goroutine stops with it and the broker's lease
+// sweeper makes the unacked message available to another consumer.
+func (s *Subscription) startLeaseExtender(ctx context.Context, msg Message) func() {
+	if msg.LeaseToken == "" || s.cfg.VisibilityTimeout <= 0 {
+		return func() {}
+	}
+	interval := s.cfg.VisibilityTimeout / 3
+	if interval <= 0 {
+		interval = s.cfg.VisibilityTimeout
+	}
+	stop := make(chan struct{})
+	var once sync.Once
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				_ = s.b.store.ExtendLease(ctx, LeaseRequest{
+					MessageID: msg.ID, LeaseToken: msg.LeaseToken,
+					ConsumerID: s.cfg.Name, VisibilityTimeout: s.cfg.VisibilityTimeout,
+				})
+			case <-stop:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return func() { once.Do(func() { close(stop) }) }
+}
+
 func (s *Subscription) fail(ctx context.Context, h *ackHandle, m Message, err error) error {
 	if s.b.cfg.Hooks.OnHandlerError != nil {
 		s.b.cfg.Hooks.OnHandlerError(ctx, MessageEvent{Message: m, Consumer: s.cfg.Name, Queue: s.cfg.Queue, Error: err, Time: time.Now()})

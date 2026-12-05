@@ -63,6 +63,17 @@ cluster and redirect traffic after validation.
 - publish/consume error rate and p95/p99 latency;
 - authentication failures, rejected authorization, and rate-limit saturation.
 
+## Consumer crash recovery
+
+Queue delivery is at least once. Keep the broker running with its lease sweeper
+enabled; expired unacknowledged work, including messages marked `processing`,
+is made available for redelivery. Long-running in-process subscriptions and
+remote `pkg/client.Worker` consumers renew active leases. If the consumer process
+dies, renewal stops and the lease timeout bounds how long the job stays
+unavailable. Consumers should make side effects idempotent and acknowledge only
+after durable completion, since a crash between a side effect and its ack can
+cause the job to run again.
+
 ## Capacity and reliability evidence
 
 Run `scripts/benchmark_parity.sh` on named hardware for capacity planning. Run

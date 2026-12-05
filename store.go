@@ -371,7 +371,7 @@ type MemoryStore struct {
 	// observable.
 	pending map[string]struct{}
 
-	// leased indexes messages that entered MessageLeased so lease sweeps cost
+	// leased indexes messages with an active lease so lease sweeps cost
 	// O(leased) instead of O(all retained messages). Entries may be stale (the
 	// message was acked or moved); sweeps prune them. leasedMu is always taken
 	// after mu. Every fullSweepEvery-th sweep still scans all messages to catch
@@ -392,7 +392,7 @@ const fullSweepEvery = 30
 // noteLeasedLocked records m in the lease index when it is leased. Callers hold
 // s.mu for writing.
 func (s *MemoryStore) noteLeasedLocked(m *Message) {
-	if m == nil || m.Status != MessageLeased {
+	if m == nil || !isInFlightLeaseStatus(m.Status) {
 		return
 	}
 	s.leasedMu.Lock()
@@ -414,7 +414,7 @@ func (s *MemoryStore) leasedCandidatesLocked(full bool) []*Message {
 		s.leased = make(map[string]struct{})
 		out := make([]*Message, 0)
 		for id, m := range s.messages {
-			if m.Status == MessageLeased {
+			if isInFlightLeaseStatus(m.Status) {
 				s.leased[id] = struct{}{}
 				out = append(out, m)
 			}
@@ -424,13 +424,26 @@ func (s *MemoryStore) leasedCandidatesLocked(full bool) []*Message {
 	out := make([]*Message, 0, len(s.leased))
 	for id := range s.leased {
 		m := s.messages[id]
-		if m == nil || m.Status != MessageLeased {
+		if m == nil || !isInFlightLeaseStatus(m.Status) {
 			delete(s.leased, id)
 			continue
 		}
 		out = append(out, m)
 	}
 	return out
+}
+
+// isInFlightLeaseStatus includes the states a consumer enters after it takes a
+// lease. The lease remains authoritative until Ack/Nack even while the message
+// is marked processing or progressing, so all of these states must expire and
+// be redelivered when the consumer disappears.
+func isInFlightLeaseStatus(status MessageStatus) bool {
+	switch status {
+	case MessageLeased, MessageDelivered, MessageProcessing, MessageProgressing:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *MemoryStore) dropLeased(id string) {
@@ -1738,6 +1751,7 @@ func (s *MemoryStore) Update(ctx context.Context, msg Message) error {
 		return ErrUnauthorized
 	}
 	msg.TenantID = tenant
+	preserveActiveLease(&msg, existing)
 	m := cloneMessage(msg)
 	s.messages[msg.ID] = &m
 	s.noteLeasedLocked(s.messages[msg.ID])
@@ -1774,12 +1788,25 @@ func (s *MemoryStore) UpdateBatch(ctx context.Context, messages []Message) []err
 			continue
 		}
 		msg.TenantID = tenant
+		preserveActiveLease(&msg, existing)
 		m := cloneMessage(msg)
 		s.messages[msg.ID] = &m
 		s.noteLeasedLocked(s.messages[msg.ID])
 		s.addHistoryLocked(m.ID, m.Status, "updated", m.Queue, "", "", m.ConsumerID, m.LastError)
 	}
 	return errs
+}
+
+// A status/progress update must not restore an old lease deadline from the
+// consumer's message copy or replace the broker-owned lease identity.
+func preserveActiveLease(message *Message, current *Message) {
+	if message == nil || current == nil || current.LeaseToken == "" || !isInFlightLeaseStatus(current.Status) {
+		return
+	}
+	message.LeaseToken = current.LeaseToken
+	message.LeaseUntil = current.LeaseUntil
+	message.ConsumerID = current.ConsumerID
+	message.ConsumerGroup = current.ConsumerGroup
 }
 
 func (s *MemoryStore) Get(ctx context.Context, id string) (Message, bool, error) {
@@ -3097,7 +3124,7 @@ func (s *MemoryStore) Stats(ctx context.Context) (StoreStats, error) {
 			continue
 		}
 		st.Messages++
-		if m.Status == MessageLeased {
+		if isInFlightLeaseStatus(m.Status) {
 			st.Leased++
 		}
 		if m.Status == MessageDeadLettered {
@@ -3168,7 +3195,7 @@ func (s *MemoryStore) SweepLeases(ctx context.Context, now time.Time) (int, erro
 	defer s.mu.Unlock()
 	n := 0
 	for _, m := range s.leasedCandidatesLocked(full) {
-		if m.Status == MessageLeased && !m.LeaseUntil.IsZero() && now.After(m.LeaseUntil) {
+		if isInFlightLeaseStatus(m.Status) && !m.LeaseUntil.IsZero() && now.After(m.LeaseUntil) {
 			m.Status = MessageQueued
 			m.LeaseToken = ""
 			m.LeaseUntil = time.Time{}
@@ -3198,7 +3225,7 @@ func (s *MemoryStore) prepareSweepLeases(ctx context.Context, now time.Time) ([]
 	}
 	var expired []Message
 	for _, current := range s.leasedCandidatesLocked(s.nextSweepFull()) {
-		if current.Status != MessageLeased || current.LeaseUntil.IsZero() || !now.After(current.LeaseUntil) {
+		if !isInFlightLeaseStatus(current.Status) || current.LeaseUntil.IsZero() || !now.After(current.LeaseUntil) {
 			continue
 		}
 		message := cloneMessage(*current)
@@ -3224,7 +3251,7 @@ func (s *MemoryStore) applySweepLeases(messages []Message) int {
 	n := 0
 	for _, prepared := range messages {
 		m := s.messages[prepared.ID]
-		if m == nil || m.Status != MessageLeased {
+		if m == nil || !isInFlightLeaseStatus(m.Status) {
 			continue
 		}
 		m.Status = prepared.Status
