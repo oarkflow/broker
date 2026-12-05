@@ -77,33 +77,43 @@ func TestLongPollIsWokenOnPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	admin := AdminServer{Broker: b, Token: "secret"}
+	app := admin.App()
+	servedAppsMu.Lock()
+	if _, ok := servedApps[app]; !ok {
+		servedApps[app] = startTestApp(t, app)
+	}
+	servedAppsMu.Unlock()
 
-	// Publish after the long poll has parked, so the measurement covers the wakeup
-	// rather than a message that was already available.
-	parked := make(chan struct{})
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		close(parked)
-		if _, err := b.Publisher().Publish(ctx, "", []byte("payload"), WithQueue("wake")); err != nil {
-			t.Errorf("publish: %v", err)
-		}
-	}()
-	<-parked
-	// Give the request time to reach the store and park on the signal.
-	time.Sleep(60 * time.Millisecond)
-
-	start := time.Now()
 	body, err := json.Marshal(map[string]any{
 		"queue": "wake", "consumer_id": "c1", "consumer_group": "g1", "limit": 10, "wait_ns": int64(5 * time.Second),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := newTestRequest(fh.MethodPOST, "/v1/poll", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer secret")
-	rec := serveTest(t, admin.App(), req)
-	elapsed := time.Since(start)
+	type pollResult struct {
+		rec *testRecorder
+	}
+	done := make(chan pollResult, 1)
+	go func() {
+		req := newTestRequest(fh.MethodPOST, "/v1/poll", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer secret")
+		done <- pollResult{rec: serveTest(t, app, req)}
+	}()
+	// Let the request reach the store and park on the queue signal before publish.
+	time.Sleep(60 * time.Millisecond)
+	if _, err := b.Publisher().Publish(ctx, "", []byte("payload"), WithQueue("wake")); err != nil {
+		t.Fatal(err)
+	}
+	wokenAt := time.Now()
+	var rec *testRecorder
+	select {
+	case result := <-done:
+		rec = result.rec
+	case <-time.After(3 * time.Second):
+		t.Fatal("long poll did not return after publish")
+	}
+	elapsed := time.Since(wokenAt)
 
 	if rec.Code != fh.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())

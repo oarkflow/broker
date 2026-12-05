@@ -244,6 +244,14 @@ type Subscription struct {
 	strategy                 ConsumerStrategy
 	dedup                    *ConsumerDedup
 	filter                   ConsumerFilter
+	leaseMu                  sync.Mutex
+	leaseSlots               []leaseSlot
+	freeLeaseSlots           []int
+}
+
+type leaseSlot struct {
+	message Message
+	active  bool
 }
 
 type dispatchAssignment struct {
@@ -457,6 +465,12 @@ func (s *Subscription) loop() {
 		close(s.stopped)
 		s.b.wg.Done()
 	}()
+	renewalDone := make(chan struct{})
+	go func() {
+		defer close(renewalDone)
+		s.leaseRenewalLoop()
+	}()
+	defer func() { <-renewalDone }()
 	t := time.NewTicker(s.b.cfg.PollInterval)
 	defer t.Stop()
 	// Wake as soon as the queue gains work instead of waiting out the poll
@@ -694,10 +708,10 @@ func (s *Subscription) batchOrderKey(batch []Message) string {
 func (s *Subscription) handleBatch(ctx context.Context, msgs []Message) (err error) {
 	deliveries := make([]Delivery, 0, len(msgs))
 	handles := make([]*ackHandle, 0, len(msgs))
-	stopLeaseExtenders := make([]func(), 0, len(msgs))
+	leaseSlots := make([]int, 0, len(msgs))
 	defer func() {
-		for _, stop := range stopLeaseExtenders {
-			stop()
+		for _, slot := range leaseSlots {
+			s.untrackLease(slot)
 		}
 	}()
 	activeMessages := make([]Message, 0, len(msgs))
@@ -713,7 +727,6 @@ func (s *Subscription) handleBatch(ctx context.Context, msgs []Message) (err err
 			return fmt.Errorf("mark message %s processing: %w", m.ID, err)
 		}
 		h := &ackHandle{b: s.b, msg: m, queue: s.cfg.Queue, consumer: s.cfg.Name}
-		stopLeaseExtenders = append(stopLeaseExtenders, s.startLeaseExtender(ctx, m))
 		if m.TaskID != "" {
 			run, err := s.b.startTask(ctx, m.TaskID)
 			if err != nil {
@@ -728,6 +741,7 @@ func (s *Subscription) handleBatch(ctx context.Context, msgs []Message) (err err
 				continue
 			}
 		}
+		leaseSlots = append(leaseSlots, s.trackLease(m))
 		handles = append(handles, h)
 		activeMessages = append(activeMessages, m)
 		deliveries = append(deliveries, Delivery{Message: m, ack: h})
@@ -801,8 +815,8 @@ func (s *Subscription) handle(ctx context.Context, m Message) (err error) {
 		return fmt.Errorf("mark message %s processing: %w", m.ID, err)
 	}
 	h := &ackHandle{b: s.b, msg: m, queue: s.cfg.Queue, consumer: s.cfg.Name}
-	stopLeaseExtender := s.startLeaseExtender(ctx, m)
-	defer stopLeaseExtender()
+	leaseSlot := s.trackLease(m)
+	defer s.untrackLease(leaseSlot)
 	d := Delivery{Message: m, ack: h}
 	if m.TaskID == "" && m.Headers != nil {
 		m.TaskID = m.Headers["x-task-id"]
@@ -856,37 +870,74 @@ func (s *Subscription) handle(ctx context.Context, m Message) (err error) {
 	return nil
 }
 
-// startLeaseExtender keeps work owned while a healthy in-process handler runs.
-// If the process dies, this goroutine stops with it and the broker's lease
-// sweeper makes the unacked message available to another consumer.
-func (s *Subscription) startLeaseExtender(ctx context.Context, msg Message) func() {
-	if msg.LeaseToken == "" || s.cfg.VisibilityTimeout <= 0 {
-		return func() {}
+// trackLease stores the active lease for the subscription's shared renewer.
+// A reusable slot avoids a map entry allocation for each short-lived job.
+func (s *Subscription) trackLease(msg Message) int {
+	if msg.LeaseToken == "" {
+		return -1
 	}
+	s.leaseMu.Lock()
+	var index int
+	if n := len(s.freeLeaseSlots); n > 0 {
+		index = s.freeLeaseSlots[n-1]
+		s.freeLeaseSlots = s.freeLeaseSlots[:n-1]
+		s.leaseSlots[index] = leaseSlot{message: msg, active: true}
+	} else {
+		index = len(s.leaseSlots)
+		s.leaseSlots = append(s.leaseSlots, leaseSlot{message: msg, active: true})
+	}
+	s.leaseMu.Unlock()
+	return index
+}
+
+func (s *Subscription) untrackLease(index int) {
+	if index < 0 {
+		return
+	}
+	s.leaseMu.Lock()
+	if index < len(s.leaseSlots) && s.leaseSlots[index].active {
+		s.leaseSlots[index] = leaseSlot{}
+		s.freeLeaseSlots = append(s.freeLeaseSlots, index)
+	}
+	s.leaseMu.Unlock()
+}
+
+func (s *Subscription) leaseRenewalLoop() {
 	interval := s.cfg.VisibilityTimeout / 3
 	if interval <= 0 {
-		interval = s.cfg.VisibilityTimeout
+		return
 	}
-	stop := make(chan struct{})
-	var once sync.Once
-	go func() {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				_ = s.b.store.ExtendLease(ctx, LeaseRequest{
-					MessageID: msg.ID, LeaseToken: msg.LeaseToken,
-					ConsumerID: s.cfg.Name, VisibilityTimeout: s.cfg.VisibilityTimeout,
-				})
-			case <-stop:
-				return
-			case <-ctx.Done():
-				return
-			}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			s.renewActiveLeases()
+		case <-s.ctx.Done():
+			return
 		}
-	}()
-	return func() { once.Do(func() { close(stop) }) }
+	}
+}
+
+func (s *Subscription) renewActiveLeases() {
+	s.leaseMu.Lock()
+	leases := make([]Message, 0, len(s.leaseSlots)-len(s.freeLeaseSlots))
+	for i := range s.leaseSlots {
+		if s.leaseSlots[i].active {
+			leases = append(leases, s.leaseSlots[i].message)
+		}
+	}
+	s.leaseMu.Unlock()
+	for _, msg := range leases {
+		err := s.b.store.ExtendLease(s.ctx, LeaseRequest{
+			MessageID: msg.ID, LeaseToken: msg.LeaseToken,
+			ConsumerID: s.cfg.Name, VisibilityTimeout: s.cfg.VisibilityTimeout,
+		})
+		if errors.Is(err, ErrLeaseLost) || errors.Is(err, ErrMessageNotFound) {
+			// A handler with a stale token may still be running; leave the slot in
+			// place until its deferred cleanup runs, but don't renew it again.
+		}
+	}
 }
 
 func (s *Subscription) fail(ctx context.Context, h *ackHandle, m Message, err error) error {

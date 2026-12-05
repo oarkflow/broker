@@ -83,9 +83,18 @@ func TestSubscriptionExtendsLeaseDuringLongHandler(t *testing.T) {
 	if err := b.Store().Update(ctx, processing); err != nil {
 		t.Fatal(err)
 	}
-	sub := &Subscription{b: b, cfg: ConsumerConfig{Name: "slow", Queue: "long-job", VisibilityTimeout: 60 * time.Millisecond}}
-	stop := sub.startLeaseExtender(ctx, leased[0])
-	defer stop()
+	renewCtx, cancel := context.WithCancel(ctx)
+	sub := &Subscription{b: b, cfg: ConsumerConfig{Name: "slow", Queue: "long-job", VisibilityTimeout: 60 * time.Millisecond}, ctx: renewCtx}
+	sub.trackLease(leased[0])
+	renewerDone := make(chan struct{})
+	go func() {
+		defer close(renewerDone)
+		sub.leaseRenewalLoop()
+	}()
+	defer func() {
+		cancel()
+		<-renewerDone
+	}()
 	time.Sleep(180 * time.Millisecond)
 	if n, err := b.Store().SweepLeases(ctx, time.Now()); err != nil || n != 0 {
 		t.Fatalf("healthy handler lease expired: swept=%d err=%v", n, err)

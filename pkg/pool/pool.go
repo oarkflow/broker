@@ -328,6 +328,8 @@ func (p *Pool) submit(job Job, f *futureAny, opts ...JobOptions) (*queuedJob, er
 	}
 	// Count accepted work before it becomes visible to a worker. This closes the
 	// dequeue-before-busy window that otherwise lets WaitIdle return early.
+	queuedInfo := qj.info()
+	queuedOptions := qj.opts
 	p.outstanding.Add(1)
 	ok := false
 	if p.useFastQueue(opt, now, runAt) {
@@ -373,8 +375,10 @@ func (p *Pool) submit(job Job, f *futureAny, opts ...JobOptions) (*queuedJob, er
 	if !p.cfg.DisableStats {
 		p.c.accepted.Add(1)
 	}
-	p.emitJob(EventJobAccepted, qj, 0, nil, "")
-	p.emitJob(EventJobQueued, qj, 0, nil, "")
+	// The job is visible to workers now and may already be running or recycled.
+	// Emit from the pre-enqueue snapshot rather than reading its mutable fields.
+	p.emitJobInfo(EventJobAccepted, queuedInfo, queuedOptions, 0, nil, "")
+	p.emitJobInfo(EventJobQueued, queuedInfo, queuedOptions, 0, nil, "")
 	return qj, nil
 }
 func (p *Pool) useBasicFastPath(job Job, opt JobOptions, f *futureAny) bool {

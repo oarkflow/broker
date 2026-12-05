@@ -243,3 +243,10 @@ func (p *Pool) emitJob(t EventType, qj *queuedJob, attempt int, err error, msg s
 	}
 	p.emit(ev)
 }
+
+func (p *Pool) emitJobInfo(t EventType, info JobInfo, opts JobOptions, attempt int, err error, msg string) {
+	if p == nil || p.lifecycle == nil {
+		return
+	}
+	p.emit(Event{Type: t, Attempt: attempt, Error: err, Message: msg, Job: info, Options: opts, Queue: opts.Queue})
+}
