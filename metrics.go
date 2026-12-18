@@ -8,8 +8,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/oarkflow/fh"
 )
 
 // PrometheusMetrics holds all broker metrics in Prometheus exposition format.
@@ -315,12 +313,12 @@ func (m *PrometheusMetrics) UpdateGauges() {
 	m.memoryAllocBytes.Store(int64(rtm.Alloc))
 }
 
-// PromHandler returns an fh handler that serves Prometheus exposition format.
-func (m *PrometheusMetrics) PromHandler() fh.HandlerFunc {
-	return func(c fh.Ctx) error {
+// PromHandler returns an interchangeable HTTPHandler that serves Prometheus exposition format.
+func (m *PrometheusMetrics) PromHandler() HTTPHandler {
+	return func(c HTTPContext) error {
 		m.UpdateGauges()
-		c.Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		c.Set("Cache-Control", "no-store")
+		c.SetHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		c.SetHeader("Cache-Control", "no-store")
 		return c.SendString(m.exposition())
 	}
 }
@@ -566,8 +564,8 @@ func estimateSum(buckets []atomic.Uint64) float64 {
 	return sum
 }
 
-// Middleware is fh middleware that records request latency.
-func (m *PrometheusMetrics) Middleware(c fh.Ctx) error {
+// Middleware is interchangeable HTTP middleware that records request latency.
+func (m *PrometheusMetrics) Middleware(c HTTPContext) error {
 	start := time.Now()
 	err := c.Next()
 	m.recordLatency(&m.publishLatencyBuckets, time.Since(start))

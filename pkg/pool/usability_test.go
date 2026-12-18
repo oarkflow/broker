@@ -2,13 +2,15 @@ package pool
 
 import (
 	"context"
+	"io"
 	"net"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"github.com/oarkflow/broker/pkg/httpx"
 )
 
 func TestQueuePolicyBuilderAndProgress(t *testing.T) {
@@ -67,23 +69,32 @@ func TestHTTPHandlerAcceptsAndProcesses(t *testing.T) {
 	}
 	defer p.Terminate()
 	done := make(chan struct{})
-	app := fh.New(fh.WithStartupBannerDisabled(true))
+	app := httpx.NewStdApp(httpx.ServerOptions{})
 	app.Post("/work", HTTPHandler(p, HTTPOptions{Queue: "api", RespondJobID: true, Handler: func(ctx context.Context, r HTTPRequest) error { close(done); return nil }}))
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	go func() { _ = app.Serve(ln) }()
-	defer app.ShutdownWithTimeout(time.Second)
-	client := fh.NewClient(fh.ClientConfig{Timeout: 5 * time.Second, Retry: fh.NoRetry(), Logger: fh.NewNoopLogger()})
-	resp, err := client.R().Bytes([]byte(`{"ok":true}`), "application/json").Post(context.Background(), "http://"+ln.Addr().String()+"/work")
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = app.Shutdown(ctx)
+	}()
+	client := httpx.NewStdClient(httpx.ClientConfig{Timeout: 5 * time.Second})
+	resp, err := client.Do(context.Background(), httpx.ClientRequest{
+		Method:  http.MethodPost,
+		URL:     "http://" + ln.Addr().String() + "/work",
+		Headers: map[string]string{"Content-Type": "application/json"},
+		Body:    []byte(`{"ok":true}`),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Close()
-	body, _ := resp.Bytes()
-	if resp.StatusCode() != fh.StatusAccepted || !strings.Contains(string(body), `"job_id":"job-`) {
-		t.Fatalf("code=%d body=%s", resp.StatusCode(), body)
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusAccepted || !strings.Contains(string(body), `"job_id":"job-`) {
+		t.Fatalf("code=%d body=%s", resp.StatusCode, body)
 	}
 	select {
 	case <-done:

@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 func TestGroupCommitFencesAfterStorageFailure(t *testing.T) {
@@ -47,9 +47,9 @@ func TestReadinessFailsAfterWALIsFenced(t *testing.T) {
 	if _, err := store.Append(context.Background(), Message{ID: "fault"}, []Destination{{Kind: DestinationQueue, Name: "jobs"}}); !errors.Is(err, ErrStorageUnavailable) {
 		t.Fatalf("append error=%v", err)
 	}
-	request := newTestRequest(fh.MethodGET, "/readyz", nil)
+	request := newTestRequest(http.MethodGet, "/readyz", nil)
 	recorder := serveTest(t, AdminServer{Broker: broker}.App(), request)
-	if recorder.Code != fh.StatusServiceUnavailable {
+	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("readiness status=%d body=%q", recorder.Code, recorder.Body.String())
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/oarkflow/broker"
+	"github.com/oarkflow/broker/examples/internal/fhhttp"
 )
 
 func main() {
@@ -54,7 +55,7 @@ func run(addr, data, token string) error {
 	if err := b.DeclareStream(ctx, broker.StreamConfig{Name: "complete.stream", Partitions: 1}); err != nil {
 		return err
 	}
-	admin := broker.AdminServer{Broker: b, Token: token, MaxBodyBytes: 1 << 20}
+	admin := broker.AdminServer{Broker: b, Token: token, MaxBodyBytes: 1 << 20, AppFactory: fhhttp.NewApp}
 	server := admin.App()
 	serverErr := make(chan error, 1)
 	go func() { serverErr <- broker.ListenHTTPApp(server, addr, nil) }()

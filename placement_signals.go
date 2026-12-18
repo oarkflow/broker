@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/oarkflow/broker/cluster"
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 const internalPlacementSignalsPath = "/cluster/internal/placement-signals"
@@ -259,7 +259,7 @@ func (db *DistributedBroker) localPartitionStorageUsage(ctx context.Context, gro
 	return total, true
 }
 
-func (a AdminServer) internalPlacementSignals(c fh.Ctx) error {
+func (a AdminServer) internalPlacementSignals(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "internal placement signals") {
 		return nil
 	}
@@ -549,17 +549,17 @@ func placementSignalFresh(observedAt, now time.Time) bool {
 }
 
 func (db *DistributedBroker) requestPlacementSignals(ctx context.Context, node *cluster.NodeInfo) (PlacementNodeSignals, error) {
-	response, err := SendHTTP(ctx, db.partitionForwardClient, fh.MethodGET, strings.TrimRight(node.ClientAddress, "/")+internalPlacementSignalsPath, nil, nil)
+	response, err := SendHTTP(ctx, db.partitionForwardClient, http.MethodGet, strings.TrimRight(node.ClientAddress, "/")+internalPlacementSignalsPath, nil, nil)
 	if err != nil {
 		return PlacementNodeSignals{}, err
 	}
 	defer response.Close()
-	if response.StatusCode() != fh.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Reader(), 4096))
-		return PlacementNodeSignals{}, fmt.Errorf("placement signal endpoint returned %s", response.Raw.Status)
+	if response.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		return PlacementNodeSignals{}, fmt.Errorf("placement signal endpoint returned %s", response.Status)
 	}
 	var report PlacementNodeSignals
-	decoder := json.NewDecoder(io.LimitReader(response.Reader(), 64<<20))
+	decoder := json.NewDecoder(io.LimitReader(response.Body, 64<<20))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&report); err != nil {
 		return PlacementNodeSignals{}, err

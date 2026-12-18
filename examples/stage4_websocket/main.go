@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/oarkflow/broker"
+	"github.com/oarkflow/broker/examples/internal/fhhttp"
 	"github.com/oarkflow/fh"
 )
 
@@ -49,7 +50,7 @@ func main() {
 	})
 
 	app := fh.New(fh.WithStartupBannerDisabled(true))
-	wsServer.Register(app)
+	wsServer.Register(fhhttp.WrapApp(app))
 	app.Get("/health", func(c fh.Ctx) error { return c.SendString("ok") })
 
 	// Publish a message to demonstrate real-time delivery

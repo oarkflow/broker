@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 func TestDLQDashboardEndpoints(t *testing.T) {
@@ -87,10 +87,10 @@ func TestDLQDashboardEndpoints(t *testing.T) {
 
 	// 1. Test GET /dlq/dashboard
 	t.Run("GET /dlq/dashboard", func(t *testing.T) {
-		req := newTestRequest(fh.MethodGET, "/dlq/dashboard", nil)
+		req := newTestRequest(http.MethodGet, "/dlq/dashboard", nil)
 		rec := serveTest(t, handler, req)
 
-		if rec.Code != fh.StatusOK {
+		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 		}
 
@@ -128,10 +128,10 @@ func TestDLQDashboardEndpoints(t *testing.T) {
 
 	// 2. Test GET /dlq/:queue/errors
 	t.Run("GET /dlq/:queue/errors", func(t *testing.T) {
-		req := newTestRequest(fh.MethodGET, "/dlq/orders.dlq/errors?limit=2&page=1", nil)
+		req := newTestRequest(http.MethodGet, "/dlq/orders.dlq/errors?limit=2&page=1", nil)
 		rec := serveTest(t, handler, req)
 
-		if rec.Code != fh.StatusOK {
+		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 		}
 
@@ -156,10 +156,10 @@ func TestDLQDashboardEndpoints(t *testing.T) {
 
 	// 3. Test GET /dlq/:queue/export (NDJSON streaming)
 	t.Run("GET /dlq/:queue/export", func(t *testing.T) {
-		req := newTestRequest(fh.MethodGET, "/dlq/orders.dlq/export?limit=10", nil)
+		req := newTestRequest(http.MethodGet, "/dlq/orders.dlq/export?limit=10", nil)
 		rec := serveTest(t, handler, req)
 
-		if rec.Code != fh.StatusOK {
+		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 		}
 		if rec.Header().Get("Content-Type") != "application/x-ndjson" {
@@ -187,10 +187,10 @@ func TestDLQDashboardEndpoints(t *testing.T) {
 	// 4. Test POST /dlq/:queue/archive (dry run and actual)
 	t.Run("POST /dlq/:queue/archive", func(t *testing.T) {
 		// Dry run first
-		dryReq := newTestRequest(fh.MethodPOST, "/dlq/orders.dlq/archive?limit=2&dry_run=true", nil)
+		dryReq := newTestRequest(http.MethodPost, "/dlq/orders.dlq/archive?limit=2&dry_run=true", nil)
 		dryRec := serveTest(t, handler, dryReq)
 
-		if dryRec.Code != fh.StatusOK {
+		if dryRec.Code != http.StatusOK {
 			t.Fatalf("dry run failed: %d: %s", dryRec.Code, dryRec.Body.String())
 		}
 		var dryResp DLQArchiveResponse
@@ -200,10 +200,10 @@ func TestDLQDashboardEndpoints(t *testing.T) {
 		}
 
 		// Now actual archive of 1 message
-		actReq := newTestRequest(fh.MethodPOST, "/dlq/orders.dlq/archive?limit=1&dest=orders.archive", nil)
+		actReq := newTestRequest(http.MethodPost, "/dlq/orders.dlq/archive?limit=1&dest=orders.archive", nil)
 		actRec := serveTest(t, handler, actReq)
 
-		if actRec.Code != fh.StatusOK {
+		if actRec.Code != http.StatusOK {
 			t.Fatalf("actual archive failed: %d: %s", actRec.Code, actRec.Body.String())
 		}
 		var actResp DLQArchiveResponse
@@ -228,10 +228,10 @@ func TestDLQDashboardEndpoints(t *testing.T) {
 	// 5. Test POST /dlq/:queue/replay-all
 	t.Run("POST /dlq/:queue/replay-all", func(t *testing.T) {
 		// Replay remaining 4 messages in batches of 2
-		replayReq := newTestRequest(fh.MethodPOST, "/dlq/orders.dlq/replay-all?batch_size=2&dest=orders", nil)
+		replayReq := newTestRequest(http.MethodPost, "/dlq/orders.dlq/replay-all?batch_size=2&dest=orders", nil)
 		replayRec := serveTest(t, handler, replayReq)
 
-		if replayRec.Code != fh.StatusOK {
+		if replayRec.Code != http.StatusOK {
 			t.Fatalf("replay-all failed: %d: %s", replayRec.Code, replayRec.Body.String())
 		}
 
@@ -292,26 +292,26 @@ func TestDLQDashboardACLPermissions(t *testing.T) {
 	handler := admin.App()
 
 	// 1. Viewer can read dashboard
-	req := newTestRequest(fh.MethodGET, "/dlq/dashboard", nil)
+	req := newTestRequest(http.MethodGet, "/dlq/dashboard", nil)
 	req.Header.Set("Authorization", "Bearer view-token")
 	rec := serveTest(t, handler, req)
-	if rec.Code != fh.StatusOK {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for viewer, got %d", rec.Code)
 	}
 
 	// 2. Viewer cannot replay-all (forbidden 403)
-	req = newTestRequest(fh.MethodPOST, "/dlq/tasks.dlq/replay-all", nil)
+	req = newTestRequest(http.MethodPost, "/dlq/tasks.dlq/replay-all", nil)
 	req.Header.Set("Authorization", "Bearer view-token")
 	rec = serveTest(t, handler, req)
-	if rec.Code != fh.StatusForbidden {
+	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for viewer replay-all, got %d", rec.Code)
 	}
 
 	// 3. Operator CAN replay-all (200 OK)
-	req = newTestRequest(fh.MethodPOST, "/dlq/tasks.dlq/replay-all", nil)
+	req = newTestRequest(http.MethodPost, "/dlq/tasks.dlq/replay-all", nil)
 	req.Header.Set("Authorization", "Bearer op-token")
 	rec = serveTest(t, handler, req)
-	if rec.Code != fh.StatusOK {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for operator replay-all, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

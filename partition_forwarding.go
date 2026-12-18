@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/oarkflow/broker/cluster"
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 const internalPartitionProposalPath = "/cluster/internal/partition-propose"
@@ -91,20 +91,20 @@ func (db *DistributedBroker) forwardPartitionPurgeResultLookup(ctx context.Conte
 	if requestCtx == nil {
 		requestCtx = context.Background()
 	}
-	response, err := SendHTTP(requestCtx, db.partitionForwardClient, fh.MethodPOST, strings.TrimRight(address, "/")+internalPartitionPurgeResultPath, body, jsonRequestHeaders)
+	response, err := SendHTTP(requestCtx, db.partitionForwardClient, http.MethodPost, strings.TrimRight(address, "/")+internalPartitionPurgeResultPath, body, jsonRequestHeaders)
 	if err != nil {
 		return 0, false, fmt.Errorf("lookup committed partition purge result: %w", err)
 	}
 	defer response.Close()
-	if response.StatusCode() != fh.StatusOK {
-		data, readErr := io.ReadAll(io.LimitReader(response.Reader(), 4096))
+	if response.StatusCode != http.StatusOK {
+		data, readErr := io.ReadAll(io.LimitReader(response.Body, 4096))
 		if readErr != nil {
-			return 0, false, fmt.Errorf("partition leader returned %s (read error: %v)", response.Raw.Status, readErr)
+			return 0, false, fmt.Errorf("partition leader returned %s (read error: %v)", response.Status, readErr)
 		}
-		return 0, false, fmt.Errorf("partition leader returned %s: %s", response.Raw.Status, strings.TrimSpace(string(data)))
+		return 0, false, fmt.Errorf("partition leader returned %s: %s", response.Status, strings.TrimSpace(string(data)))
 	}
 	var result partitionPurgeResultResponse
-	if err := json.NewDecoder(io.LimitReader(response.Reader(), 4096)).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&result); err != nil {
 		return 0, false, fmt.Errorf("decode committed partition purge result: %w", err)
 	}
 	return result.Purged, result.Found, nil
@@ -122,20 +122,20 @@ func (db *DistributedBroker) forwardPartitionStagedLookup(ctx context.Context, i
 	if requestCtx == nil {
 		requestCtx = context.Background()
 	}
-	response, err := SendHTTP(requestCtx, db.partitionForwardClient, fh.MethodPOST, strings.TrimRight(address, "/")+internalPartitionStagedPath, body, jsonRequestHeaders)
+	response, err := SendHTTP(requestCtx, db.partitionForwardClient, http.MethodPost, strings.TrimRight(address, "/")+internalPartitionStagedPath, body, jsonRequestHeaders)
 	if err != nil {
 		return stagedBrokerTransaction{}, false, fmt.Errorf("lookup staged partition transaction: %w", err)
 	}
 	defer response.Close()
-	if response.StatusCode() != fh.StatusOK {
-		data, readErr := io.ReadAll(io.LimitReader(response.Reader(), 4096))
+	if response.StatusCode != http.StatusOK {
+		data, readErr := io.ReadAll(io.LimitReader(response.Body, 4096))
 		if readErr != nil {
-			return stagedBrokerTransaction{}, false, fmt.Errorf("partition leader returned %s (read error: %v)", response.Raw.Status, readErr)
+			return stagedBrokerTransaction{}, false, fmt.Errorf("partition leader returned %s (read error: %v)", response.Status, readErr)
 		}
-		return stagedBrokerTransaction{}, false, fmt.Errorf("partition leader returned %s: %s", response.Raw.Status, strings.TrimSpace(string(data)))
+		return stagedBrokerTransaction{}, false, fmt.Errorf("partition leader returned %s: %s", response.Status, strings.TrimSpace(string(data)))
 	}
 	var result partitionStagedResponse
-	if err := json.NewDecoder(io.LimitReader(response.Reader(), 64<<20)).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<20)).Decode(&result); err != nil {
 		return stagedBrokerTransaction{}, false, fmt.Errorf("decode staged partition transaction: %w", err)
 	}
 	return result.Staged, result.Found, nil
@@ -153,20 +153,20 @@ func (db *DistributedBroker) forwardPartitionResultLookup(ctx context.Context, i
 	if requestCtx == nil {
 		requestCtx = context.Background()
 	}
-	response, err := SendHTTP(requestCtx, db.partitionForwardClient, fh.MethodPOST, strings.TrimRight(address, "/")+internalPartitionResultPath, body, jsonRequestHeaders)
+	response, err := SendHTTP(requestCtx, db.partitionForwardClient, http.MethodPost, strings.TrimRight(address, "/")+internalPartitionResultPath, body, jsonRequestHeaders)
 	if err != nil {
 		return nil, false, fmt.Errorf("lookup committed partition transaction result: %w", err)
 	}
 	defer response.Close()
-	if response.StatusCode() != fh.StatusOK {
-		data, readErr := io.ReadAll(io.LimitReader(response.Reader(), 4096))
+	if response.StatusCode != http.StatusOK {
+		data, readErr := io.ReadAll(io.LimitReader(response.Body, 4096))
 		if readErr != nil {
-			return nil, false, fmt.Errorf("partition leader returned %s (read error: %v)", response.Raw.Status, readErr)
+			return nil, false, fmt.Errorf("partition leader returned %s (read error: %v)", response.Status, readErr)
 		}
-		return nil, false, fmt.Errorf("partition leader returned %s: %s", response.Raw.Status, strings.TrimSpace(string(data)))
+		return nil, false, fmt.Errorf("partition leader returned %s: %s", response.Status, strings.TrimSpace(string(data)))
 	}
 	var result partitionResultResponse
-	if err := json.NewDecoder(io.LimitReader(response.Reader(), 64<<20)).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<20)).Decode(&result); err != nil {
 		return nil, false, fmt.Errorf("decode committed partition transaction result: %w", err)
 	}
 	return result.Messages, result.Found, nil
@@ -190,17 +190,17 @@ func (db *DistributedBroker) forwardPartitionProposal(ctx context.Context, addre
 	if requestCtx == nil {
 		requestCtx = context.Background()
 	}
-	response, err := SendHTTP(requestCtx, db.partitionForwardClient, fh.MethodPOST, strings.TrimRight(address, "/")+internalPartitionProposalPath, encoded, jsonRequestHeaders)
+	response, err := SendHTTP(requestCtx, db.partitionForwardClient, http.MethodPost, strings.TrimRight(address, "/")+internalPartitionProposalPath, encoded, jsonRequestHeaders)
 	if err != nil {
 		return fmt.Errorf("forward partition proposal to leader: %w", err)
 	}
 	defer response.Close()
-	if response.StatusCode() != fh.StatusNoContent {
-		body, readErr := io.ReadAll(io.LimitReader(response.Reader(), 4096))
+	if response.StatusCode != http.StatusNoContent {
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, 4096))
 		if readErr != nil {
-			return fmt.Errorf("partition leader returned %s (read error: %v)", response.Raw.Status, readErr)
+			return fmt.Errorf("partition leader returned %s (read error: %v)", response.Status, readErr)
 		}
-		return fmt.Errorf("partition leader returned %s: %s", response.Raw.Status, strings.TrimSpace(string(body)))
+		return fmt.Errorf("partition leader returned %s: %s", response.Status, strings.TrimSpace(string(body)))
 	}
 	return nil
 }
@@ -248,20 +248,20 @@ func (db *DistributedBroker) forwardPartitionTransactionPrepare(ctx context.Cont
 	if requestCtx == nil {
 		requestCtx = context.Background()
 	}
-	response, err := SendHTTP(requestCtx, db.partitionForwardClient, fh.MethodPOST, strings.TrimRight(route.LeaderClientAddress, "/")+internalPartitionPreparePath, encoded, jsonRequestHeaders)
+	response, err := SendHTTP(requestCtx, db.partitionForwardClient, http.MethodPost, strings.TrimRight(route.LeaderClientAddress, "/")+internalPartitionPreparePath, encoded, jsonRequestHeaders)
 	if err != nil {
 		return nil, fmt.Errorf("forward partition transaction prepare to leader: %w", err)
 	}
 	defer response.Close()
-	if response.StatusCode() != fh.StatusOK {
-		body, readErr := io.ReadAll(io.LimitReader(response.Reader(), 4096))
+	if response.StatusCode != http.StatusOK {
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, 4096))
 		if readErr != nil {
-			return nil, fmt.Errorf("partition leader returned %s (read error: %v)", response.Raw.Status, readErr)
+			return nil, fmt.Errorf("partition leader returned %s (read error: %v)", response.Status, readErr)
 		}
-		return nil, fmt.Errorf("partition leader returned %s: %s", response.Raw.Status, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("partition leader returned %s: %s", response.Status, strings.TrimSpace(string(body)))
 	}
 	var result partitionTransactionPrepareResponse
-	if err := json.NewDecoder(io.LimitReader(response.Reader(), 64<<20)).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<20)).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decode partition transaction prepare result: %w", err)
 	}
 	return result.Messages, nil
@@ -300,26 +300,26 @@ func (db *DistributedBroker) lookupPartitionOffsetAppendOutcome(ctx context.Cont
 	if requestCtx == nil {
 		requestCtx = context.Background()
 	}
-	response, err := SendHTTP(requestCtx, db.partitionForwardClient, fh.MethodPOST, strings.TrimRight(route.LeaderClientAddress, "/")+internalPartitionOutcomePath, encoded, jsonRequestHeaders)
+	response, err := SendHTTP(requestCtx, db.partitionForwardClient, http.MethodPost, strings.TrimRight(route.LeaderClientAddress, "/")+internalPartitionOutcomePath, encoded, jsonRequestHeaders)
 	if err != nil {
 		return OffsetAppendTransaction{}, false, fmt.Errorf("lookup partition transaction outcome: %w", err)
 	}
 	defer response.Close()
-	if response.StatusCode() != fh.StatusOK {
-		body, readErr := io.ReadAll(io.LimitReader(response.Reader(), 4096))
+	if response.StatusCode != http.StatusOK {
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, 4096))
 		if readErr != nil {
-			return OffsetAppendTransaction{}, false, fmt.Errorf("partition leader returned %s (read error: %v)", response.Raw.Status, readErr)
+			return OffsetAppendTransaction{}, false, fmt.Errorf("partition leader returned %s (read error: %v)", response.Status, readErr)
 		}
-		return OffsetAppendTransaction{}, false, fmt.Errorf("partition leader returned %s: %s", response.Raw.Status, strings.TrimSpace(string(body)))
+		return OffsetAppendTransaction{}, false, fmt.Errorf("partition leader returned %s: %s", response.Status, strings.TrimSpace(string(body)))
 	}
 	var result partitionTransactionOutcomeResponse
-	if err := json.NewDecoder(io.LimitReader(response.Reader(), 64<<20)).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<20)).Decode(&result); err != nil {
 		return OffsetAppendTransaction{}, false, fmt.Errorf("decode partition transaction outcome: %w", err)
 	}
 	return result.Transaction, result.Found, nil
 }
 
-func (a AdminServer) internalPartitionPropose(c fh.Ctx) error {
+func (a AdminServer) internalPartitionPropose(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "internal partition proposal") {
 		return nil
 	}
@@ -346,11 +346,11 @@ func (a AdminServer) internalPartitionPropose(c fh.Ctx) error {
 	if err := a.Distributed.proposeResourcePartitionFromPeer(c.Context(), kind, request.Name, request.Partition, request.Epoch, request.Data); err != nil {
 		return a.writeControllerError(c, err)
 	}
-	c.Status(fh.StatusNoContent)
+	c.Status(http.StatusNoContent)
 	return nil
 }
 
-func (a AdminServer) internalPartitionPrepare(c fh.Ctx) error {
+func (a AdminServer) internalPartitionPrepare(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "internal partition transaction prepare") {
 		return nil
 	}
@@ -383,7 +383,7 @@ func (a AdminServer) internalPartitionPrepare(c fh.Ctx) error {
 	return writeBrokerJSON(c, partitionTransactionPrepareResponse{Messages: messages})
 }
 
-func (a AdminServer) internalPartitionOutcome(c fh.Ctx) error {
+func (a AdminServer) internalPartitionOutcome(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "internal partition transaction outcome") {
 		return nil
 	}
@@ -431,7 +431,7 @@ func (a AdminServer) internalPartitionOutcome(c fh.Ctx) error {
 	return writeBrokerJSON(c, partitionTransactionOutcomeResponse{Found: found, Transaction: transaction})
 }
 
-func (a AdminServer) internalPartitionStaged(c fh.Ctx) error {
+func (a AdminServer) internalPartitionStaged(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "internal partition transaction lookup") {
 		return nil
 	}
@@ -466,7 +466,7 @@ func (a AdminServer) internalPartitionStaged(c fh.Ctx) error {
 	return writeBrokerJSON(c, partitionStagedResponse{Found: found, Staged: staged})
 }
 
-func (a AdminServer) internalPartitionResult(c fh.Ctx) error {
+func (a AdminServer) internalPartitionResult(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "internal partition transaction result") {
 		return nil
 	}
@@ -502,7 +502,7 @@ func (a AdminServer) internalPartitionResult(c fh.Ctx) error {
 	return writeBrokerJSON(c, partitionResultResponse{Found: found, Messages: messages})
 }
 
-func (a AdminServer) internalPartitionPurgeResult(c fh.Ctx) error {
+func (a AdminServer) internalPartitionPurgeResult(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "internal partition purge result") {
 		return nil
 	}
@@ -538,7 +538,7 @@ func (a AdminServer) internalPartitionPurgeResult(c fh.Ctx) error {
 	return writeBrokerJSON(c, partitionPurgeResultResponse{Found: found, Purged: count})
 }
 
-func (a AdminServer) internalPartitionLag(c fh.Ctx) error {
+func (a AdminServer) internalPartitionLag(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "internal partition stream lag") {
 		return nil
 	}

@@ -2,12 +2,11 @@ package broker
 
 import (
 	"encoding/json"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/oarkflow/fh"
 )
 
 // DLQDashboardResponse contains an aggregated overview of all dead-letter queues.
@@ -104,12 +103,12 @@ func extractMessageError(m Message) string {
 }
 
 // dlqDashboard handles GET /dlq/dashboard
-func (a AdminServer) dlqDashboard(c fh.Ctx) error {
+func (a AdminServer) dlqDashboard(c HTTPContext) error {
 
 	ctx := c.Context()
 	st, err := a.Broker.store.Stats(ctx)
 	if err != nil {
-		return httpError(c, err.Error(), fh.StatusInternalServerError)
+		return httpError(c, err.Error(), http.StatusInternalServerError)
 	}
 
 	dlqMap := st.DLQ
@@ -207,7 +206,7 @@ func (a AdminServer) dlqDashboard(c fh.Ctx) error {
 }
 
 // dlqErrors handles GET /dlq/:queue/errors
-func (a AdminServer) dlqErrors(c fh.Ctx, queue string) error {
+func (a AdminServer) dlqErrors(c HTTPContext, queue string) error {
 
 	ctx := c.Context()
 	sampleLimit := 1000
@@ -236,7 +235,7 @@ func (a AdminServer) dlqErrors(c fh.Ctx, queue string) error {
 
 	msgs, err := a.Broker.store.ListDLQ(ctx, queue, sampleLimit)
 	if err != nil {
-		return httpError(c, err.Error(), fh.StatusNotFound)
+		return httpError(c, err.Error(), http.StatusNotFound)
 	}
 
 	type errStats struct {
@@ -323,11 +322,11 @@ func (a AdminServer) dlqErrors(c fh.Ctx, queue string) error {
 }
 
 // dlqReplayAll handles POST /dlq/:queue/replay-all
-func (a AdminServer) dlqReplayAll(c fh.Ctx, queue string) error {
+func (a AdminServer) dlqReplayAll(c HTTPContext, queue string) error {
 
 	ctx := c.Context()
 	var req DLQReplayAllRequest
-	if c.Get("Content-Type") == "application/json" {
+	if c.Header("Content-Type") == "application/json" {
 		_ = decodeJSON(c, &req)
 	}
 	if req.Destination == "" {
@@ -393,7 +392,7 @@ func (a AdminServer) dlqReplayAll(c fh.Ctx, queue string) error {
 			DryRun:          req.DryRun,
 		})
 		if err != nil {
-			return httpError(c, err.Error(), fh.StatusConflict)
+			return httpError(c, err.Error(), http.StatusConflict)
 		}
 
 		batches++
@@ -418,11 +417,11 @@ func (a AdminServer) dlqReplayAll(c fh.Ctx, queue string) error {
 }
 
 // dlqArchive handles POST /dlq/:queue/archive
-func (a AdminServer) dlqArchive(c fh.Ctx, queue string) error {
+func (a AdminServer) dlqArchive(c HTTPContext, queue string) error {
 
 	ctx := c.Context()
 	var req DLQArchiveRequest
-	if c.Get("Content-Type") == "application/json" {
+	if c.Header("Content-Type") == "application/json" {
 		_ = decodeJSON(c, &req)
 	}
 	if req.Destination == "" {
@@ -467,7 +466,7 @@ func (a AdminServer) dlqArchive(c fh.Ctx, queue string) error {
 		DryRun:          req.DryRun,
 	})
 	if err != nil {
-		return httpError(c, err.Error(), fh.StatusConflict)
+		return httpError(c, err.Error(), http.StatusConflict)
 	}
 
 	writeBrokerJSON(c, DLQArchiveResponse{
@@ -481,7 +480,7 @@ func (a AdminServer) dlqArchive(c fh.Ctx, queue string) error {
 }
 
 // dlqExport handles GET /dlq/:queue/export streaming NDJSON
-func (a AdminServer) dlqExport(c fh.Ctx, queue string) error {
+func (a AdminServer) dlqExport(c HTTPContext, queue string) error {
 
 	ctx := c.Context()
 	limit := 1000
@@ -493,12 +492,12 @@ func (a AdminServer) dlqExport(c fh.Ctx, queue string) error {
 
 	msgs, err := a.Broker.store.ListDLQ(ctx, queue, limit)
 	if err != nil {
-		return httpError(c, err.Error(), fh.StatusNotFound)
+		return httpError(c, err.Error(), http.StatusNotFound)
 	}
 
-	c.Set("Content-Type", "application/x-ndjson")
-	c.Set("X-Content-Type-Options", "nosniff")
-	return c.Stream(func(sw *fh.StreamWriter) error {
+	c.SetHeader("Content-Type", "application/x-ndjson")
+	c.SetHeader("X-Content-Type-Options", "nosniff")
+	return c.Stream(func(sw HTTPStream) error {
 		enc := json.NewEncoder(sw)
 		for _, m := range msgs {
 			if err := enc.Encode(m); err != nil {

@@ -8,7 +8,7 @@ import (
 
 	"github.com/oarkflow/broker"
 	bclient "github.com/oarkflow/broker/pkg/client"
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 func TestRemoteCommandHandler(t *testing.T) {
@@ -128,7 +128,7 @@ func TestTaskCancelSendsConsumerEventAndCancelsWorkerContext(t *testing.T) {
 
 func TestRemoteClientFailoverBrokerURLs(t *testing.T) {
 	_, ts := remoteTestBroker(t)
-	bad := newCatchAllServer(t, func(c fh.Ctx) error { return c.Status(fh.StatusBadGateway).SendString("bad") })
+	bad := newCatchAllServer(t, func(c broker.HTTPContext) error { return c.Status(http.StatusBadGateway).SendString("bad") })
 	defer bad.Close()
 	c := bclient.New(bclient.Config{BrokerURLs: []string{bad.URL, ts.URL}, PollWait: 20 * time.Millisecond})
 	// Read requests are safe to retry across brokers. Publishing is not retried

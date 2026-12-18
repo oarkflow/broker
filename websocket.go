@@ -5,10 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"sync"
 	"time"
-
-	"github.com/oarkflow/fh"
 )
 
 // WebSocketConfig configures the legacy SSE transport.
@@ -22,6 +21,7 @@ type WebSocketConfig struct {
 	HeartbeatInterval time.Duration
 	ACL               *ACL
 	InsecureDev       bool
+	AppFactory        HTTPAppFactory
 }
 
 // WebSocketServer provides the legacy SSE transport for the broker data plane.
@@ -70,18 +70,18 @@ func (ws *WebSocketServer) SetToken(token string) {
 }
 
 // App returns the SSE transport application, serving cfg.Path.
-func (ws *WebSocketServer) App() *fh.App {
-	app := NewHTTPApp(HTTPServerOptions{ReadHeaderTimeout: 5 * time.Second}, fh.WithNotFoundHandler(plainNotFound), fh.WithMethodNotAllowedHandler(plainMethodNotAllowed))
+func (ws *WebSocketServer) App() HTTPApp {
+	app := NewHTTPApp(HTTPServerOptions{ReadHeaderTimeout: 5 * time.Second, AppFactory: ws.cfg.AppFactory})
 	ws.Register(app)
 	return app
 }
 
 // Register mounts the SSE stream on app at cfg.Path.
-func (ws *WebSocketServer) Register(app *fh.App) {
+func (ws *WebSocketServer) Register(app HTTPApp) {
 	app.Get(ws.cfg.Path, ws.handleStream)
 }
 
-func (ws *WebSocketServer) authenticate(c fh.Ctx) (AdminPrincipal, bool) {
+func (ws *WebSocketServer) authenticate(c HTTPContext) (AdminPrincipal, bool) {
 	if ws.cfg.InsecureDev {
 		return AdminPrincipal{Name: "development", Permissions: []string{PermissionAdminAll}}, true
 	}
@@ -102,20 +102,20 @@ func (ws *WebSocketServer) authenticate(c fh.Ctx) (AdminPrincipal, bool) {
 	return AdminPrincipal{}, false
 }
 
-func (ws *WebSocketServer) handleStream(c fh.Ctx) error {
+func (ws *WebSocketServer) handleStream(c HTTPContext) error {
 	principal, ok := ws.authenticate(c)
 	if !ok {
-		return httpError(c, "unauthorized", fh.StatusUnauthorized)
+		return httpError(c, "unauthorized", http.StatusUnauthorized)
 	}
 	if ws.cfg.ACL != nil && !ws.cfg.InsecureDev && !ws.cfg.ACL.Authorize(principal, PermissionNotification) {
-		return httpError(c, "forbidden", fh.StatusForbidden)
+		return httpError(c, "forbidden", http.StatusForbidden)
 	}
 	release := func() {}
 	if ws.cfg.ACL != nil {
 		var err error
 		release, err = ws.cfg.ACL.Admit(principal)
 		if err != nil {
-			return httpError(c, err.Error(), fh.StatusTooManyRequests)
+			return httpError(c, err.Error(), http.StatusTooManyRequests)
 		}
 	}
 	defer release()
@@ -123,7 +123,7 @@ func (ws *WebSocketServer) handleStream(c fh.Ctx) error {
 	count := len(ws.clients)
 	ws.mu.RUnlock()
 	if count >= ws.cfg.MaxConnections {
-		return httpError(c, "too many connections", fh.StatusServiceUnavailable)
+		return httpError(c, "too many connections", http.StatusServiceUnavailable)
 	}
 
 	clientID := fmt.Sprintf("ws-%d", time.Now().UnixNano())
@@ -139,10 +139,10 @@ func (ws *WebSocketServer) handleStream(c fh.Ctx) error {
 	}()
 
 	ctx := c.Context()
-	c.Set("Content-Type", "text/event-stream")
-	c.Set("Cache-Control", "no-cache")
-	c.Set("X-Accel-Buffering", "no")
-	return c.Stream(func(sw *fh.StreamWriter) error {
+	c.SetHeader("Content-Type", "text/event-stream")
+	c.SetHeader("Cache-Control", "no-cache")
+	c.SetHeader("X-Accel-Buffering", "no")
+	return c.Stream(func(sw HTTPStream) error {
 		if _, err := fmt.Fprintf(sw, "event: connected\ndata: {\"client_id\":\"%s\"}\n\n", clientID); err != nil {
 			return err
 		}

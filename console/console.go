@@ -15,10 +15,11 @@ import (
 	"embed"
 	"io/fs"
 	"mime"
+	"net/http"
 	"path"
 	"strings"
 
-	"github.com/oarkflow/fh"
+	"github.com/oarkflow/broker/pkg/httpx"
 )
 
 //go:embed assets
@@ -37,9 +38,9 @@ var consoleCSP = strings.Join([]string{
 	"frame-ancestors 'none'",
 }, "; ")
 
-// Handler returns the console's fh handler. Register it on a wildcard route
-// behind the admin auth middleware so the console cannot become an
-// unauthenticated window onto broker state:
+// Handler returns the console's interchangeable HTTP handler. Register it on
+// a wildcard route behind the admin auth middleware so the console cannot become
+// an unauthenticated window onto broker state:
 //
 //	app.Get("/console/*path", authorize, console.Handler("path"))
 //
@@ -47,38 +48,38 @@ var consoleCSP = strings.Join([]string{
 // point. The handler only ever serves its own embedded bytes, so it reads
 // nothing from the broker and is safe to mount without auth if a deployment
 // prefers to put it behind a separate authenticating proxy.
-func Handler(param string) fh.HandlerFunc {
+func Handler(param string) httpx.HandlerFunc {
 	sub, err := fs.Sub(assets, "assets")
 	if err != nil {
 		// Unreachable: the assets directory is embedded at build time and its
 		// presence is covered by TestAssetsPresent.
 		panic("console: embedded assets missing: " + err.Error())
 	}
-	return func(c fh.Ctx) error {
+	return func(c httpx.Context) error {
 		// The console loads only same-origin scripts, styles and its own fetch
 		// calls. No inline script and no external origin is permitted, which
 		// means a payload rendered into the DOM cannot execute.
-		c.Set("Content-Security-Policy", consoleCSP)
-		c.Set("X-Content-Type-Options", "nosniff")
-		c.Set("Referrer-Policy", "no-referrer")
+		c.SetHeader("Content-Security-Policy", consoleCSP)
+		c.SetHeader("X-Content-Type-Options", "nosniff")
+		c.SetHeader("Referrer-Policy", "no-referrer")
 
-		p := "/" + strings.TrimPrefix(c.Params(param), "/")
+		p := "/" + strings.TrimPrefix(c.Param(param), "/")
 		if p == "/" || p == "/index.html" || !looksLikeAsset(p) {
 			// Client-side routes fall back to the shell so a reload or a deep
 			// link survives instead of 404ing into a dead page.
-			c.Set("Cache-Control", "no-store")
+			c.SetHeader("Cache-Control", "no-store")
 			return serveIndex(c, sub)
 		}
 		name := strings.TrimPrefix(path.Clean(p), "/")
 		body, err := fs.ReadFile(sub, name)
 		if err != nil {
-			c.Set("Content-Type", "text/plain; charset=utf-8")
-			return c.Status(fh.StatusNotFound).SendString("404 page not found\n")
+			c.SetHeader("Content-Type", "text/plain; charset=utf-8")
+			return c.Status(http.StatusNotFound).SendString("404 page not found\n")
 		}
 		// Assets are immutable for the life of the binary.
-		c.Set("Cache-Control", "public, max-age=3600")
+		c.SetHeader("Cache-Control", "public, max-age=3600")
 		if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
-			c.Set("Content-Type", ct)
+			c.SetHeader("Content-Type", ct)
 		}
 		return c.Send(body)
 	}
@@ -103,13 +104,13 @@ func looksLikeAsset(p string) bool {
 	return false
 }
 
-func serveIndex(c fh.Ctx, sub fs.FS) error {
+func serveIndex(c httpx.Context, sub fs.FS) error {
 	body, err := fs.ReadFile(sub, "index.html")
 	if err != nil {
-		c.Set("Content-Type", "text/plain; charset=utf-8")
-		return c.Status(fh.StatusInternalServerError).SendString("console unavailable\n")
+		c.SetHeader("Content-Type", "text/plain; charset=utf-8")
+		return c.Status(http.StatusInternalServerError).SendString("console unavailable\n")
 	}
-	c.Set("Content-Type", "text/html; charset=utf-8")
+	c.SetHeader("Content-Type", "text/html; charset=utf-8")
 	return c.Send(body)
 }
 

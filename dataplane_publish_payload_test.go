@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 // PublishHTTPPayload used to carry no JSON tags, so encoding/json matched Go
@@ -162,9 +162,9 @@ func TestV1PublishPreservesTenantFromSnakeCaseBody(t *testing.T) {
 			defer b.Stop(context.Background())
 			a := AdminServer{Broker: b, Token: "t", InsecureDev: true}
 
-			req := newTestRequest(fh.MethodPOST, "/v1/publish", bytes.NewReader([]byte(tc.body)))
+			req := newTestRequest(http.MethodPost, "/v1/publish", bytes.NewReader([]byte(tc.body)))
 			rec := serveTest(t, a.App(), req)
-			if rec.Code != fh.StatusOK {
+			if rec.Code != http.StatusOK {
 				t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 			}
 
@@ -200,9 +200,9 @@ func TestV1PublishBatchPreservesTenantFromSnakeCaseBody(t *testing.T) {
 	a := AdminServer{Broker: b, Token: "t", InsecureDev: true}
 
 	body := `{"messages":[{"topic":"t1","tenant_id":"tenant-a","payload":{"a":1}},{"topic":"t2","tenant_id":"tenant-b","payload":{"b":2}}]}`
-	req := newTestRequest(fh.MethodPOST, "/v1/publish/batch", bytes.NewReader([]byte(body)))
+	req := newTestRequest(http.MethodPost, "/v1/publish/batch", bytes.NewReader([]byte(body)))
 	rec := serveTest(t, a.App(), req)
-	if rec.Code != fh.StatusOK {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
 	var res BatchPublishResult

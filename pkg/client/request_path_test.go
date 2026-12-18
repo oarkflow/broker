@@ -8,14 +8,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
+
+	"github.com/oarkflow/broker"
 )
 
 // A server that resets the first connections before reading anything must not
 // surface as an error: the request was never delivered, so it is resent.
 func TestSendRetriesWriteReset(t *testing.T) {
-	app := fh.New(fh.WithStartupBannerDisabled(true))
-	app.Post("/x", func(c fh.Ctx) error { return c.SendStatus(204) })
+	app := broker.NewHTTPApp(broker.HTTPServerOptions{})
+	app.Post("/x", func(c broker.HTTPContext) error { return c.SendStatus(204) })
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +53,7 @@ func TestSendRetriesWriteReset(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	body := make([]byte, 1<<20) // large enough that the write itself hits the reset
-	resp, err := c.send(ctx, fh.MethodPOST, c.urls[0]+"/x", body, nil)
+	resp, err := c.send(ctx, http.MethodPost, c.urls[0]+"/x", body, nil)
 	if err != nil {
 		t.Fatalf("send: %v (accepted=%d)", err, accepted.Load())
 	}

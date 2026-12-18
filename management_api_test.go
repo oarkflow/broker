@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 func managementServer(t *testing.T) (*Broker, *testServer) {
@@ -58,7 +58,7 @@ func TestManagementBrokerPauseResumeOverHTTP(t *testing.T) {
 	_, srv := managementServer(t)
 
 	code, body := mgmtGet(t, srv, "/v1/broker")
-	if code != fh.StatusOK {
+	if code != http.StatusOK {
 		t.Fatalf("get broker state: %d %s", code, body)
 	}
 	var got map[string]any
@@ -70,7 +70,7 @@ func TestManagementBrokerPauseResumeOverHTTP(t *testing.T) {
 	}
 
 	code, body = mgmtPost(t, srv, "/v1/broker", `{"action":"pause","reason":"maintenance"}`)
-	if code != fh.StatusOK {
+	if code != http.StatusOK {
 		t.Fatalf("pause: %d %s", code, body)
 	}
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
@@ -81,7 +81,7 @@ func TestManagementBrokerPauseResumeOverHTTP(t *testing.T) {
 	}
 
 	code, body = mgmtGet(t, srv, "/v1/broker")
-	if code != fh.StatusOK {
+	if code != http.StatusOK {
 		t.Fatalf("get paused state: %d %s", code, body)
 	}
 	_ = json.Unmarshal([]byte(body), &got)
@@ -90,7 +90,7 @@ func TestManagementBrokerPauseResumeOverHTTP(t *testing.T) {
 	}
 
 	code, body = mgmtPost(t, srv, "/v1/broker", `{"action":"resume"}`)
-	if code != fh.StatusOK {
+	if code != http.StatusOK {
 		t.Fatalf("resume: %d %s", code, body)
 	}
 	_ = json.Unmarshal([]byte(body), &got)
@@ -110,7 +110,7 @@ func TestManagementBrokerLifecycleRejectsUnknownAction(t *testing.T) {
 	}
 	// A rejected request must not have changed broker state.
 	code, body = mgmtGet(t, srv, "/v1/broker")
-	if code != fh.StatusOK || !strings.Contains(body, "running") {
+	if code != http.StatusOK || !strings.Contains(body, "running") {
 		t.Fatalf("broker state changed after bad action: %d %s", code, body)
 	}
 }
@@ -126,7 +126,7 @@ func TestManagementTopicReadOverHTTP(t *testing.T) {
 		}
 	}
 	code, body := mgmtGet(t, srv, "/v1/topics/orders")
-	if code != fh.StatusOK {
+	if code != http.StatusOK {
 		t.Fatalf("read topic: %d %s", code, body)
 	}
 	var msgs []Message
@@ -154,7 +154,7 @@ func TestManagementTopicReadCursorPaging(t *testing.T) {
 		}
 	}
 	code, body := mgmtGet(t, srv, "/v1/topics/t?limit=2")
-	if code != fh.StatusOK {
+	if code != http.StatusOK {
 		t.Fatalf("page 1: %d %s", code, body)
 	}
 	var page1 []Message
@@ -167,7 +167,7 @@ func TestManagementTopicReadCursorPaging(t *testing.T) {
 	last := page1[1].ID
 
 	code, body = mgmtGet(t, srv, "/v1/topics/t?after="+last+"&limit=2")
-	if code != fh.StatusOK {
+	if code != http.StatusOK {
 		t.Fatalf("page 2: %d %s", code, body)
 	}
 	var page2 []Message

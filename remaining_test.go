@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 func remainingTimeoutCtx(t *testing.T, d time.Duration) context.Context {
@@ -158,12 +158,12 @@ func TestAdminPullAckStreamAndSSEEndpoints(t *testing.T) {
 
 func TestWebhookCallbackRetriesAndFailsOnNon2xx(t *testing.T) {
 	var calls int
-	srv := newCatchAllServer(t, func(c fh.Ctx) error {
+	srv := newCatchAllServer(t, func(c HTTPContext) error {
 		calls++
 		if calls < 2 {
-			return c.Status(fh.StatusBadGateway).SendString("try again")
+			return c.Status(http.StatusBadGateway).SendString("try again")
 		}
-		return c.SendStatus(fh.StatusNoContent)
+		return c.SendStatus(http.StatusNoContent)
 	})
 	defer srv.Close()
 	cb := WebhookCallback{URL: srv.URL, MaxAttempts: 3, RetryDelay: time.Millisecond, Timeout: time.Second}

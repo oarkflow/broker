@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/oarkflow/broker"
-	"github.com/oarkflow/fh"
+	"github.com/oarkflow/broker/pkg/httpx"
 )
 
 // Request-path buffers. A request body and the response it produces are both
@@ -173,7 +173,7 @@ func isWriteReset(err error) bool {
 
 // send issues one request, transparently resending when the connection broke
 // before the request could be written.
-func (c *Client) send(ctx context.Context, method, url string, body []byte, headers map[string]string) (*fh.Response, error) {
+func (c *Client) send(ctx context.Context, method, url string, body []byte, headers map[string]string) (*httpx.ClientResponse, error) {
 	for attempt := 0; ; attempt++ {
 		resp, err := broker.SendHTTP(ctx, c.http, method, url, body, headers)
 		if err == nil || attempt >= maxWriteRetries || !isWriteReset(err) {

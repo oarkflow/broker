@@ -12,7 +12,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
+
+	"github.com/oarkflow/broker/pkg/httpx"
 )
 
 // QueuePolicy defines ergonomic per-queue defaults. It intentionally maps to
@@ -396,23 +398,23 @@ type HTTPRequest struct {
 	ReceivedAt time.Time           `json:"received_at"`
 }
 
-// HTTPHandler returns an fh handler that enqueues each request as a pool job
+// HTTPHandler returns an interchangeable HTTP handler that enqueues each request as a pool job
 // and answers immediately with 202 Accepted (or opt.AcceptedCode).
-func HTTPHandler(p *Pool, opt HTTPOptions) fh.HandlerFunc {
-	return func(c fh.Ctx) error {
+func HTTPHandler(p *Pool, opt HTTPOptions) httpx.HandlerFunc {
+	return func(c httpx.Context) error {
 		max := opt.MaxBodySize
 		if max <= 0 {
 			max = 1 << 20
 		}
-		if err := fh.LimitRequestBody(c, max); err != nil {
-			return httpError(c, "request body too large", fh.StatusPayloadTooLarge)
+		if err := c.LimitBody(max); err != nil {
+			return httpError(c, "request body too large", http.StatusRequestEntityTooLarge)
 		}
-		body := c.BodyCopy()
+		body := append([]byte(nil), c.Body()...)
 		if int64(len(body)) > max {
-			return httpError(c, "request body too large", fh.StatusPayloadTooLarge)
+			return httpError(c, "request body too large", http.StatusRequestEntityTooLarge)
 		}
 		hdr := map[string][]string{}
-		reqHeaders := c.GetReqHeaders()
+		reqHeaders := c.RequestHeaders()
 		for _, k := range opt.CaptureHeaders {
 			for name, v := range reqHeaders {
 				if strings.EqualFold(name, k) && len(v) > 0 {
@@ -420,7 +422,7 @@ func HTTPHandler(p *Pool, opt HTTPOptions) fh.HandlerFunc {
 				}
 			}
 		}
-		req := HTTPRequest{Method: c.Method(), URL: c.OriginalURL(), Header: hdr, Body: body, RemoteAddr: c.IP(), ReceivedAt: time.Now()}
+		req := HTTPRequest{Method: c.Method(), URL: c.OriginalURL(), Header: hdr, Body: body, RemoteAddr: c.RemoteIP(), ReceivedAt: time.Now()}
 		handler := opt.Handler
 		if handler == nil {
 			handler = func(context.Context, HTTPRequest) error { return nil }
@@ -430,14 +432,14 @@ func HTTPHandler(p *Pool, opt HTTPOptions) fh.HandlerFunc {
 			jo.ID = "job-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 		}
 		if err := p.SubmitFunc(func(ctx context.Context) error { return handler(ctx, req) }, jo); err != nil {
-			return httpError(c, err.Error(), fh.StatusServiceUnavailable)
+			return httpError(c, err.Error(), http.StatusServiceUnavailable)
 		}
 		code := opt.AcceptedCode
 		if code == 0 {
-			code = fh.StatusAccepted
+			code = http.StatusAccepted
 		}
 		b, _ := json.Marshal(map[string]any{"accepted": true, "job_id": jo.ID})
-		c.Set("Content-Type", "application/json")
+		c.SetHeader("Content-Type", "application/json")
 		return c.Status(code).Send(append(b, '\n'))
 	}
 }

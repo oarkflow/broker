@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 
 	"github.com/oarkflow/broker/cluster"
 )
@@ -51,6 +51,9 @@ type AdminServer struct {
 	AllowedOrigins []string
 
 	Audit AdminAuditLogger
+
+	// AppFactory optionally supplies an interchangeable HTTPApp implementation.
+	AppFactory HTTPAppFactory
 }
 
 var insecureDevWarnedAt atomic.Int64
@@ -79,28 +82,28 @@ func (a AdminServer) effectiveACL() *ACL {
 }
 
 func isMutation(method string) bool {
-	return method == fh.MethodPOST || method == fh.MethodPUT || method == fh.MethodPATCH || method == fh.MethodDELETE
+	return method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
 }
 
-func (a AdminServer) health(c fh.Ctx) error { return c.SendString("ok\n") }
-func (a AdminServer) ready(c fh.Ctx) error {
+func (a AdminServer) health(c HTTPContext) error { return c.SendString("ok\n") }
+func (a AdminServer) ready(c HTTPContext) error {
 	if a.Broker == nil || a.Broker.State() != BrokerRunning {
-		return httpError(c, "not ready", fh.StatusServiceUnavailable)
+		return httpError(c, "not ready", http.StatusServiceUnavailable)
 	}
 	if a.Broker.IsStoreFenced() {
-		return httpError(c, "not ready", fh.StatusServiceUnavailable)
+		return httpError(c, "not ready", http.StatusServiceUnavailable)
 	}
 	if check := a.Broker.checkStore(c.Context()); check.Status == "fail" {
-		return httpError(c, "not ready", fh.StatusServiceUnavailable)
+		return httpError(c, "not ready", http.StatusServiceUnavailable)
 	}
 	if a.Distributed != nil {
 		if err := a.Distributed.PartitionReadiness(c.Context()); err != nil {
-			return httpError(c, "not ready", fh.StatusServiceUnavailable)
+			return httpError(c, "not ready", http.StatusServiceUnavailable)
 		}
 	}
 	return c.SendString("ready\n")
 }
-func (a AdminServer) stats(c fh.Ctx) error {
+func (a AdminServer) stats(c HTTPContext) error {
 	st, err := a.Broker.store.Stats(c.Context())
 	if hasRestrictedTenantScope(c.Context()) {
 		// WAL group-commit timing and batch counters are process-wide. Returning
@@ -150,7 +153,7 @@ func (a AdminServer) stats(c fh.Ctx) error {
 	}
 	return writeBrokerJSON(c, map[string]any{"broker_state": a.Broker.State(), "store": st, "error": errString(err)})
 }
-func (a AdminServer) metrics(c fh.Ctx) error {
+func (a AdminServer) metrics(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "global metrics") {
 		return nil
 	}
@@ -162,7 +165,7 @@ func (a AdminServer) metrics(c fh.Ctx) error {
 	a.Broker.promMetrics.UpdateStoreStats(st)
 	return a.Broker.promMetrics.PromHandler()(c)
 }
-func (a AdminServer) lag(c fh.Ctx) error {
+func (a AdminServer) lag(c HTTPContext) error {
 	stream := queryString(c, "stream")
 	if stream == "" {
 		return httpError(c, "stream parameter required", 400)
@@ -173,7 +176,7 @@ func (a AdminServer) lag(c fh.Ctx) error {
 	}
 	return writeBrokerJSON(c, report)
 }
-func (a AdminServer) audit(c fh.Ctx) error {
+func (a AdminServer) audit(c HTTPContext) error {
 	if a.Broker.auditLogger == nil {
 		return writeBrokerJSON(c, []AuditEvent{})
 	}
@@ -189,11 +192,11 @@ func (a AdminServer) audit(c fh.Ctx) error {
 	}
 	return writeBrokerJSON(c, history)
 }
-func (a AdminServer) topics(c fh.Ctx) error {
+func (a AdminServer) topics(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "global topic configuration") {
 		return nil
 	}
-	if c.Method() == fh.MethodPOST {
+	if c.Method() == http.MethodPost {
 		var cfg TopicConfig
 		if decodeJSON(c, &cfg) != nil {
 			return httpError(c, "invalid json", 400)
@@ -203,11 +206,11 @@ func (a AdminServer) topics(c fh.Ctx) error {
 	st, _ := a.Broker.store.Stats(c.Context())
 	return writeBrokerJSON(c, st.Topics)
 }
-func (a AdminServer) queues(c fh.Ctx) error {
+func (a AdminServer) queues(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "global queue configuration") {
 		return nil
 	}
-	if c.Method() == fh.MethodPOST {
+	if c.Method() == http.MethodPost {
 		var cfg QueueConfig
 		if decodeJSON(c, &cfg) != nil {
 			return httpError(c, "invalid json", 400)
@@ -220,7 +223,7 @@ func (a AdminServer) queues(c fh.Ctx) error {
 
 // identifierParam returns a validated identifier route parameter. On failure it
 // writes a 400 naming kind and returns ok=false.
-func identifierParam(c fh.Ctx, param, kind string) (string, bool, error) {
+func identifierParam(c HTTPContext, param, kind string) (string, bool, error) {
 	name, err := sanitizeIdentifier(pathParam(c, param))
 	if err != nil {
 		return "", false, httpError(c, "invalid "+kind+": "+err.Error(), 400)
@@ -230,7 +233,7 @@ func identifierParam(c fh.Ctx, param, kind string) (string, bool, error) {
 
 // partitionParam returns the validated :partition route parameter. On failure
 // it writes the broker invalid-message error and returns ok=false.
-func partitionParam(c fh.Ctx) (int, bool, error) {
+func partitionParam(c HTTPContext) (int, bool, error) {
 	partition, ok := pathPartition(c, "partition")
 	if !ok {
 		return 0, false, WriteBrokerError(c, ErrInvalidMessage)
@@ -240,7 +243,7 @@ func partitionParam(c fh.Ctx) (int, bool, error) {
 
 // ---- /queues/:queue ----
 
-func (a AdminServer) queueAssignedMessages(c fh.Ctx) error {
+func (a AdminServer) queueAssignedMessages(c HTTPContext) error {
 	name, ok, err := identifierParam(c, "queue", "queue name")
 	if !ok {
 		return err
@@ -255,15 +258,15 @@ func (a AdminServer) queueAssignedMessages(c fh.Ctx) error {
 	if report == nil {
 		return WriteBrokerError(c, err)
 	}
-	status := fh.StatusOK
+	status := http.StatusOK
 	if len(report.Failures) > 0 {
-		status = fh.StatusMultiStatus
+		status = http.StatusMultiStatus
 	}
 	return writeBrokerJSONStatus(c, status, report)
 }
 
-func (a AdminServer) queueAssignedControl(action string) fh.HandlerFunc {
-	return func(c fh.Ctx) error {
+func (a AdminServer) queueAssignedControl(action string) HTTPHandler {
+	return func(c HTTPContext) error {
 		name, ok, err := identifierParam(c, "queue", "queue name")
 		if !ok {
 			return err
@@ -278,9 +281,9 @@ func (a AdminServer) queueAssignedControl(action string) fh.HandlerFunc {
 		if result == nil {
 			return WriteBrokerError(c, err)
 		}
-		status := fh.StatusOK
+		status := http.StatusOK
 		if len(result.Failures) > 0 {
-			status = fh.StatusMultiStatus
+			status = http.StatusMultiStatus
 		}
 		return writeBrokerJSONStatus(c, status, result)
 	}
@@ -289,7 +292,7 @@ func (a AdminServer) queueAssignedControl(action string) fh.HandlerFunc {
 // queuePartitionTarget resolves the queue and partition for partition routes.
 // Every partition route except the message listing is a control operation that
 // tenant-scoped credentials may not perform.
-func (a AdminServer) queuePartitionTarget(c fh.Ctx, control bool) (string, int, bool, error) {
+func (a AdminServer) queuePartitionTarget(c HTTPContext, control bool) (string, int, bool, error) {
 	name, ok, err := identifierParam(c, "queue", "queue name")
 	if !ok {
 		return "", 0, false, err
@@ -304,7 +307,7 @@ func (a AdminServer) queuePartitionTarget(c fh.Ctx, control bool) (string, int, 
 	return name, partition, true, nil
 }
 
-func (a AdminServer) queuePartitionMessages(c fh.Ctx) error {
+func (a AdminServer) queuePartitionMessages(c HTTPContext) error {
 	name, partition, ok, err := a.queuePartitionTarget(c, false)
 	if !ok {
 		return err
@@ -316,7 +319,7 @@ func (a AdminServer) queuePartitionMessages(c fh.Ctx) error {
 	return writeBrokerJSON(c, messages)
 }
 
-func (a AdminServer) queuePartitionPause(c fh.Ctx) error {
+func (a AdminServer) queuePartitionPause(c HTTPContext) error {
 	name, partition, ok, err := a.queuePartitionTarget(c, true)
 	if !ok {
 		return err
@@ -324,7 +327,7 @@ func (a AdminServer) queuePartitionPause(c fh.Ctx) error {
 	return writeBrokerErr(c, a.Broker.PausePartitionQueue(c.Context(), name, partition))
 }
 
-func (a AdminServer) queuePartitionResume(c fh.Ctx) error {
+func (a AdminServer) queuePartitionResume(c HTTPContext) error {
 	name, partition, ok, err := a.queuePartitionTarget(c, true)
 	if !ok {
 		return err
@@ -332,7 +335,7 @@ func (a AdminServer) queuePartitionResume(c fh.Ctx) error {
 	return writeBrokerErr(c, a.Broker.ResumePartitionQueue(c.Context(), name, partition))
 }
 
-func (a AdminServer) queuePartitionPurge(c fh.Ctx) error {
+func (a AdminServer) queuePartitionPurge(c HTTPContext) error {
 	name, partition, ok, err := a.queuePartitionTarget(c, true)
 	if !ok {
 		return err
@@ -344,7 +347,7 @@ func (a AdminServer) queuePartitionPurge(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]any{"ok": true, "purged": purged, "partition": partition})
 }
 
-func (a AdminServer) queueMessages(c fh.Ctx) error {
+func (a AdminServer) queueMessages(c HTTPContext) error {
 	name, ok, err := identifierParam(c, "queue", "queue name")
 	if !ok {
 		return err
@@ -365,7 +368,7 @@ func (a AdminServer) queueMessages(c fh.Ctx) error {
 	return writeBrokerJSON(c, msgs)
 }
 
-func (a AdminServer) queuePull(c fh.Ctx) error {
+func (a AdminServer) queuePull(c HTTPContext) error {
 	name, ok, err := identifierParam(c, "queue", "queue name")
 	if !ok {
 		return err
@@ -376,7 +379,7 @@ func (a AdminServer) queuePull(c fh.Ctx) error {
 		Limit             int    `json:"limit"`
 		VisibilityTimeout int64  `json:"visibility_timeout_ns"`
 	}
-	if c.Method() == fh.MethodPOST {
+	if c.Method() == http.MethodPost {
 		_ = decodeJSON(c, &req)
 	}
 	if req.ConsumerID == "" {
@@ -397,7 +400,7 @@ func (a AdminServer) queuePull(c fh.Ctx) error {
 }
 
 // queueControlTarget resolves the queue for a global queue control.
-func (a AdminServer) queueControlTarget(c fh.Ctx) (string, bool, error) {
+func (a AdminServer) queueControlTarget(c HTTPContext) (string, bool, error) {
 	name, ok, err := identifierParam(c, "queue", "queue name")
 	if !ok {
 		return "", false, err
@@ -408,7 +411,7 @@ func (a AdminServer) queueControlTarget(c fh.Ctx) (string, bool, error) {
 	return name, true, nil
 }
 
-func (a AdminServer) queuePause(c fh.Ctx) error {
+func (a AdminServer) queuePause(c HTTPContext) error {
 	name, ok, err := a.queueControlTarget(c)
 	if !ok {
 		return err
@@ -416,7 +419,7 @@ func (a AdminServer) queuePause(c fh.Ctx) error {
 	return writeBrokerErr(c, a.Broker.PauseQueue(c.Context(), name))
 }
 
-func (a AdminServer) queueResume(c fh.Ctx) error {
+func (a AdminServer) queueResume(c HTTPContext) error {
 	name, ok, err := a.queueControlTarget(c)
 	if !ok {
 		return err
@@ -424,7 +427,7 @@ func (a AdminServer) queueResume(c fh.Ctx) error {
 	return writeBrokerErr(c, a.Broker.ResumeQueue(c.Context(), name))
 }
 
-func (a AdminServer) queuePurge(c fh.Ctx) error {
+func (a AdminServer) queuePurge(c HTTPContext) error {
 	name, ok, err := a.queueControlTarget(c)
 	if !ok {
 		return err
@@ -438,15 +441,15 @@ func (a AdminServer) queuePurge(c fh.Ctx) error {
 
 // ---- /streams/:stream ----
 
-func streamParam(c fh.Ctx) (string, bool, error) {
+func streamParam(c HTTPContext) (string, bool, error) {
 	return identifierParam(c, "stream", "stream name")
 }
 
-func streamGroup(c fh.Ctx) string {
+func streamGroup(c HTTPContext) string {
 	return firstNonEmpty(queryString(c, "group"), queryString(c, "consumer_group"))
 }
 
-func (a AdminServer) streamPartitionLag(c fh.Ctx) error {
+func (a AdminServer) streamPartitionLag(c HTTPContext) error {
 	name, ok, err := streamParam(c)
 	if !ok {
 		return err
@@ -466,7 +469,7 @@ func (a AdminServer) streamPartitionLag(c fh.Ctx) error {
 	return writeBrokerJSON(c, report)
 }
 
-func (a AdminServer) streamLag(c fh.Ctx) error {
+func (a AdminServer) streamLag(c HTTPContext) error {
 	name, ok, err := streamParam(c)
 	if !ok {
 		return err
@@ -477,9 +480,9 @@ func (a AdminServer) streamLag(c fh.Ctx) error {
 	if a.Distributed != nil {
 		report, err := a.Distributed.StreamLagAssigned(c.Context(), name, firstNonEmpty(queryString(c, "consumer_group"), queryString(c, "group")))
 		if report != nil {
-			status := fh.StatusOK
+			status := http.StatusOK
 			if len(report.Failures) > 0 || report.Error != "" {
-				status = fh.StatusMultiStatus
+				status = http.StatusMultiStatus
 			}
 			return writeBrokerJSONStatus(c, status, report)
 		}
@@ -497,7 +500,7 @@ func (a AdminServer) streamLag(c fh.Ctx) error {
 	return writeBrokerJSON(c, report)
 }
 
-func (a AdminServer) streamPartitionMessages(c fh.Ctx) error {
+func (a AdminServer) streamPartitionMessages(c HTTPContext) error {
 	name, ok, err := streamParam(c)
 	if !ok {
 		return err
@@ -521,7 +524,7 @@ func (a AdminServer) streamPartitionMessages(c fh.Ctx) error {
 	return writeBrokerJSON(c, messages)
 }
 
-func (a AdminServer) streamPartitionCommitAndAppend(c fh.Ctx) error {
+func (a AdminServer) streamPartitionCommitAndAppend(c HTTPContext) error {
 	name, ok, err := streamParam(c)
 	if !ok {
 		return err
@@ -541,7 +544,7 @@ func (a AdminServer) streamPartitionCommitAndAppend(c fh.Ctx) error {
 		return httpError(c, "invalid json", 400)
 	}
 	if len(req.Entries) > 0 && !a.effectiveACL().Authorize(principalFromContext(c.Context()), PermissionPublish) {
-		return httpError(c, "forbidden", fh.StatusForbidden)
+		return httpError(c, "forbidden", http.StatusForbidden)
 	}
 	commit := OffsetCommit{Stream: name, ConsumerGroup: req.ConsumerGroup, Offset: req.Offset, TenantID: req.TenantID, TransactionID: req.TransactionID, Partition: partition, Partitioned: true}
 	messages, err := a.Broker.CommitOffsetAndAppend(c.Context(), commit, req.Entries)
@@ -551,7 +554,7 @@ func (a AdminServer) streamPartitionCommitAndAppend(c fh.Ctx) error {
 	return writeBrokerJSON(c, messages)
 }
 
-func (a AdminServer) streamPartitionCommit(c fh.Ctx) error {
+func (a AdminServer) streamPartitionCommit(c HTTPContext) error {
 	name, ok, err := streamParam(c)
 	if !ok {
 		return err
@@ -568,7 +571,7 @@ func (a AdminServer) streamPartitionCommit(c fh.Ctx) error {
 	return writeBrokerErr(c, a.Broker.CommitOffset(c.Context(), req))
 }
 
-func (a AdminServer) streamPartitionOffset(c fh.Ctx) error {
+func (a AdminServer) streamPartitionOffset(c HTTPContext) error {
 	name, ok, err := streamParam(c)
 	if !ok {
 		return err
@@ -585,7 +588,7 @@ func (a AdminServer) streamPartitionOffset(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]any{"stream": name, "group": group, "partition": partition, "offset": off})
 }
 
-func (a AdminServer) streamMessages(c fh.Ctx) error {
+func (a AdminServer) streamMessages(c HTTPContext) error {
 	name, ok, err := streamParam(c)
 	if !ok {
 		return err
@@ -598,7 +601,7 @@ func (a AdminServer) streamMessages(c fh.Ctx) error {
 	return writeBrokerJSON(c, msgs)
 }
 
-func (a AdminServer) streamCommit(c fh.Ctx) error {
+func (a AdminServer) streamCommit(c HTTPContext) error {
 	name, ok, err := streamParam(c)
 	if !ok {
 		return err
@@ -611,7 +614,7 @@ func (a AdminServer) streamCommit(c fh.Ctx) error {
 	return writeBrokerErr(c, a.Broker.CommitOffset(c.Context(), req))
 }
 
-func (a AdminServer) streamOffset(c fh.Ctx) error {
+func (a AdminServer) streamOffset(c HTTPContext) error {
 	name, ok, err := streamParam(c)
 	if !ok {
 		return err
@@ -626,7 +629,7 @@ func (a AdminServer) streamOffset(c fh.Ctx) error {
 
 // ---- /dlq/:queue ----
 
-func (a AdminServer) dlqMessages(c fh.Ctx) error {
+func (a AdminServer) dlqMessages(c HTTPContext) error {
 	msgs, err := a.Broker.store.ListDLQ(c.Context(), pathParam(c, "queue"), queryLimit(c, 100))
 	if err != nil {
 		return httpError(c, err.Error(), 404)
@@ -634,7 +637,7 @@ func (a AdminServer) dlqMessages(c fh.Ctx) error {
 	return writeBrokerJSON(c, msgs)
 }
 
-func (a AdminServer) dlqReplay(c fh.Ctx) error {
+func (a AdminServer) dlqReplay(c HTTPContext) error {
 	name := pathParam(c, "queue")
 	dest := queryString(c, "queue")
 	if dest == "" {
@@ -647,20 +650,20 @@ func (a AdminServer) dlqReplay(c fh.Ctx) error {
 	return writeBrokerJSON(c, res)
 }
 
-func (a AdminServer) dlqReplayAllRoute(c fh.Ctx) error {
+func (a AdminServer) dlqReplayAllRoute(c HTTPContext) error {
 	return a.dlqReplayAll(c, pathParam(c, "queue"))
 }
-func (a AdminServer) dlqErrorsRoute(c fh.Ctx) error  { return a.dlqErrors(c, pathParam(c, "queue")) }
-func (a AdminServer) dlqArchiveRoute(c fh.Ctx) error { return a.dlqArchive(c, pathParam(c, "queue")) }
-func (a AdminServer) dlqExportRoute(c fh.Ctx) error  { return a.dlqExport(c, pathParam(c, "queue")) }
+func (a AdminServer) dlqErrorsRoute(c HTTPContext) error  { return a.dlqErrors(c, pathParam(c, "queue")) }
+func (a AdminServer) dlqArchiveRoute(c HTTPContext) error { return a.dlqArchive(c, pathParam(c, "queue")) }
+func (a AdminServer) dlqExportRoute(c HTTPContext) error  { return a.dlqExport(c, pathParam(c, "queue")) }
 
 // ---- /messages/:id ----
 
-func messageIDParam(c fh.Ctx) (string, bool, error) {
+func messageIDParam(c HTTPContext) (string, bool, error) {
 	return identifierParam(c, "id", "message id")
 }
 
-func (a AdminServer) messageHistory(c fh.Ctx) error {
+func (a AdminServer) messageHistory(c HTTPContext) error {
 	id, ok, err := messageIDParam(c)
 	if !ok {
 		return err
@@ -672,7 +675,7 @@ func (a AdminServer) messageHistory(c fh.Ctx) error {
 	return writeBrokerJSON(c, h)
 }
 
-func (a AdminServer) messageAck(c fh.Ctx) error {
+func (a AdminServer) messageAck(c HTTPContext) error {
 	id, ok, err := messageIDParam(c)
 	if !ok {
 		return err
@@ -683,7 +686,7 @@ func (a AdminServer) messageAck(c fh.Ctx) error {
 	return writeBrokerErr(c, a.Broker.store.Ack(c.Context(), req))
 }
 
-func (a AdminServer) messageNack(c fh.Ctx) error {
+func (a AdminServer) messageNack(c HTTPContext) error {
 	id, ok, err := messageIDParam(c)
 	if !ok {
 		return err
@@ -697,7 +700,7 @@ func (a AdminServer) messageNack(c fh.Ctx) error {
 	return writeBrokerErr(c, a.Broker.store.Nack(c.Context(), req))
 }
 
-func (a AdminServer) messageGet(c fh.Ctx) error {
+func (a AdminServer) messageGet(c HTTPContext) error {
 	id, ok, err := messageIDParam(c)
 	if !ok {
 		return err
@@ -714,7 +717,7 @@ func (a AdminServer) messageGet(c fh.Ctx) error {
 
 // ackBatch acks many messages (possibly across queues/consumers) in one HTTP
 // call, amortizing per-request network and JSON overhead for consumers.
-func (a AdminServer) ackBatch(c fh.Ctx) error {
+func (a AdminServer) ackBatch(c HTTPContext) error {
 	var reqs []AckRequest
 	if decodeJSON(c, &reqs) != nil {
 		return httpError(c, "invalid json", 400)
@@ -739,19 +742,19 @@ func (a AdminServer) ackBatch(c fh.Ctx) error {
 		a.Broker.Consumers().AddStats(reqs[i].ConsumerID, 0, 1, 0, 0, "")
 	}
 	if acked == len(reqs) && preferMinimal(c) {
-		return c.SendStatus(fh.StatusNoContent)
+		return c.SendStatus(http.StatusNoContent)
 	}
 	if acked != len(reqs) {
-		c.Set("Content-Type", "application/json")
-		c.Status(fh.StatusMultiStatus)
+		c.SetHeader("Content-Type", "application/json")
+		c.Status(http.StatusMultiStatus)
 	}
 	return writeBrokerJSON(c, map[string]any{"acked": acked, "errors": errs})
 }
-func (a AdminServer) streams(c fh.Ctx) error {
+func (a AdminServer) streams(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "global stream configuration") {
 		return nil
 	}
-	if c.Method() == fh.MethodPOST {
+	if c.Method() == http.MethodPost {
 		var cfg StreamConfig
 		if decodeJSON(c, &cfg) != nil {
 			return httpError(c, "invalid json", 400)
@@ -761,14 +764,14 @@ func (a AdminServer) streams(c fh.Ctx) error {
 	st, _ := a.Broker.store.Stats(c.Context())
 	return writeBrokerJSON(c, map[string]any{"streams": st.Streams, "offsets": st.Offsets})
 }
-func (a AdminServer) dlq(c fh.Ctx) error {
+func (a AdminServer) dlq(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "global dead-letter queues") {
 		return nil
 	}
 	st, _ := a.Broker.store.Stats(c.Context())
 	return writeBrokerJSON(c, st.DLQ)
 }
-func (a AdminServer) publish(c fh.Ctx) error {
+func (a AdminServer) publish(c HTTPContext) error {
 	var req struct {
 		Topic   string            `json:"topic"`
 		Queue   string            `json:"queue"`
@@ -797,7 +800,7 @@ func (a AdminServer) publish(c fh.Ctx) error {
 // publishBatch accepts an array of publish requests (each may target a
 // different topic/queue/stream) in one HTTP call, amortizing per-request
 // network and JSON overhead across many messages.
-func (a AdminServer) publishBatch(c fh.Ctx) error {
+func (a AdminServer) publishBatch(c HTTPContext) error {
 	var items []struct {
 		Topic   string            `json:"topic"`
 		Queue   string            `json:"queue"`
@@ -842,12 +845,12 @@ func (a AdminServer) publishBatch(c fh.Ctx) error {
 		return WriteBrokerError(c, firstErr)
 	}
 	if failed {
-		c.Set("Content-Type", "application/json")
-		c.Status(fh.StatusMultiStatus)
+		c.SetHeader("Content-Type", "application/json")
+		c.Status(http.StatusMultiStatus)
 	}
 	return writeBrokerJSON(c, map[string]any{"results": results, "errors": errs})
 }
-func (a AdminServer) move(c fh.Ctx) error {
+func (a AdminServer) move(c HTTPContext) error {
 	var req MoveRequest
 	if decodeJSON(c, &req) != nil {
 		return httpError(c, "invalid json", 400)
@@ -858,10 +861,10 @@ func (a AdminServer) move(c fh.Ctx) error {
 	}
 	return writeBrokerJSON(c, res)
 }
-func (a AdminServer) notifications(c fh.Ctx) error {
+func (a AdminServer) notifications(c HTTPContext) error {
 	return writeBrokerJSON(c, visibleNotifications(c.Context(), a.Broker.notify.History(queryLimit(c, 100))))
 }
-func (a AdminServer) events(c fh.Ctx) error {
+func (a AdminServer) events(c HTTPContext) error {
 	// Capture the request context before streaming: the subscription callback
 	// runs on the notification bus goroutine and must not touch the pooled Ctx.
 	reqCtx := c.Context()
@@ -871,7 +874,7 @@ func (a AdminServer) events(c fh.Ctx) error {
 
 // streamNotifications streams tenant-visible notifications as Server-Sent
 // Events until the client disconnects.
-func (a AdminServer) streamNotifications(c fh.Ctx, reqCtx context.Context, historyLimit int) error {
+func (a AdminServer) streamNotifications(c HTTPContext, reqCtx context.Context, historyLimit int) error {
 	id := "sse-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	ch := make(chan Notification, 128)
 	a.Broker.Notifications().Subscribe(id, CallbackFunc(func(ctx context.Context, n Notification) error {
@@ -885,9 +888,9 @@ func (a AdminServer) streamNotifications(c fh.Ctx, reqCtx context.Context, histo
 		return nil
 	}))
 	defer a.Broker.Notifications().Unsubscribe(id)
-	c.Set("Content-Type", "text/event-stream")
-	c.Set("Cache-Control", "no-cache")
-	return c.Stream(func(sw *fh.StreamWriter) error {
+	c.SetHeader("Content-Type", "text/event-stream")
+	c.SetHeader("Cache-Control", "no-cache")
+	return c.Stream(func(sw HTTPStream) error {
 		for _, n := range a.Broker.Notifications().History(historyLimit) {
 			if tenantAllowed(reqCtx, n.TenantID) {
 				if err := writeSSE(sw, n); err != nil {
@@ -920,11 +923,11 @@ func (a AdminServer) streamNotifications(c fh.Ctx, reqCtx context.Context, histo
 		}
 	})
 }
-func (a AdminServer) routes(c fh.Ctx) error {
+func (a AdminServer) routes(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "global routes") {
 		return nil
 	}
-	if c.Method() == fh.MethodPOST {
+	if c.Method() == http.MethodPost {
 		var route Route
 		if decodeJSON(c, &route) != nil {
 			return httpError(c, "invalid json", 400)
@@ -934,11 +937,11 @@ func (a AdminServer) routes(c fh.Ctx) error {
 	}
 	return writeBrokerJSON(c, a.Broker.router.Routes())
 }
-func rejectScopedControlPlane(c fh.Ctx, resource string) bool {
+func rejectScopedControlPlane(c HTTPContext, resource string) bool {
 	if !hasRestrictedTenantScope(c.Context()) {
 		return false
 	}
-	httpError(c, "tenant-scoped credentials cannot access "+resource, fh.StatusForbidden)
+	httpError(c, "tenant-scoped credentials cannot access "+resource, http.StatusForbidden)
 	return true
 }
 func visibleNotifications(ctx context.Context, history []Notification) []Notification {
@@ -985,7 +988,7 @@ func sanitizeIdentifier(s string) (string, error) {
 	return s, nil
 }
 
-func (a AdminServer) clusterPartitionsList(c fh.Ctx) error {
+func (a AdminServer) clusterPartitionsList(c HTTPContext) error {
 	cq, ok, err := a.controllerQuorum(c, "cluster partitions")
 	if !ok {
 		return err
@@ -997,7 +1000,7 @@ func (a AdminServer) clusterPartitionsList(c fh.Ctx) error {
 	return writeBrokerJSON(c, partitions)
 }
 
-func (a AdminServer) clusterPartitionsAssign(c fh.Ctx) error {
+func (a AdminServer) clusterPartitionsAssign(c HTTPContext) error {
 	cq, ok, err := a.controllerQuorum(c, "cluster partitions")
 	if !ok {
 		return err
@@ -1048,7 +1051,7 @@ type clusterPartitionTarget struct {
 
 // resolveClusterPartition validates the route and returns ok=false after
 // writing a response when the request cannot proceed.
-func (a AdminServer) resolveClusterPartition(c fh.Ctx) (clusterPartitionTarget, bool, error) {
+func (a AdminServer) resolveClusterPartition(c HTTPContext) (clusterPartitionTarget, bool, error) {
 	if rejectScopedControlPlane(c, "cluster partitions") {
 		return clusterPartitionTarget{}, false, nil
 	}
@@ -1070,7 +1073,7 @@ func (a AdminServer) resolveClusterPartition(c fh.Ctx) (clusterPartitionTarget, 
 	return clusterPartitionTarget{cq: a.Distributed.ControllerQuorum(), kind: kind, name: name, partition: partition}, true, nil
 }
 
-func (a AdminServer) clusterPartitionGet(c fh.Ctx) error {
+func (a AdminServer) clusterPartitionGet(c HTTPContext) error {
 	t, ok, err := a.resolveClusterPartition(c)
 	if !ok {
 		return err
@@ -1082,7 +1085,7 @@ func (a AdminServer) clusterPartitionGet(c fh.Ctx) error {
 	return writeBrokerJSON(c, partition)
 }
 
-func (a AdminServer) clusterPartitionUpdateISR(c fh.Ctx) error {
+func (a AdminServer) clusterPartitionUpdateISR(c HTTPContext) error {
 	t, ok, err := a.resolveClusterPartition(c)
 	if !ok {
 		return err
@@ -1099,7 +1102,7 @@ func (a AdminServer) clusterPartitionUpdateISR(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]any{"status": "updated", "name": t.name, "resource_kind": t.kind, "partition": t.partition})
 }
 
-func (a AdminServer) clusterPartitionISR(c fh.Ctx) error {
+func (a AdminServer) clusterPartitionISR(c HTTPContext) error {
 	t, ok, err := a.resolveClusterPartition(c)
 	if !ok {
 		return err
@@ -1121,7 +1124,7 @@ func (a AdminServer) clusterPartitionISR(c fh.Ctx) error {
 	})
 }
 
-func (a AdminServer) clusterPartitionRoute(c fh.Ctx) error {
+func (a AdminServer) clusterPartitionRoute(c HTTPContext) error {
 	t, ok, err := a.resolveClusterPartition(c)
 	if !ok {
 		return err
@@ -1133,7 +1136,7 @@ func (a AdminServer) clusterPartitionRoute(c fh.Ctx) error {
 	return writeBrokerJSON(c, route)
 }
 
-func (a AdminServer) clusterPartitionReassignmentPlan(c fh.Ctx) error {
+func (a AdminServer) clusterPartitionReassignmentPlan(c HTTPContext) error {
 	t, ok, err := a.resolveClusterPartition(c)
 	if !ok {
 		return err
@@ -1152,7 +1155,7 @@ func (a AdminServer) clusterPartitionReassignmentPlan(c fh.Ctx) error {
 	return writeBrokerJSON(c, plan)
 }
 
-func (a AdminServer) clusterPartitionReassign(c fh.Ctx) error {
+func (a AdminServer) clusterPartitionReassign(c HTTPContext) error {
 	t, ok, err := a.resolveClusterPartition(c)
 	if !ok {
 		return err
@@ -1171,7 +1174,7 @@ func (a AdminServer) clusterPartitionReassign(c fh.Ctx) error {
 	return writeBrokerJSON(c, progress)
 }
 
-func (a AdminServer) clusterPartitionCancelReassignment(c fh.Ctx) error {
+func (a AdminServer) clusterPartitionCancelReassignment(c HTTPContext) error {
 	t, ok, err := a.resolveClusterPartition(c)
 	if !ok {
 		return err
@@ -1183,7 +1186,7 @@ func (a AdminServer) clusterPartitionCancelReassignment(c fh.Ctx) error {
 	return writeBrokerJSON(c, progress)
 }
 
-func (a AdminServer) clusterPartitionPlacementPlan(c fh.Ctx) error {
+func (a AdminServer) clusterPartitionPlacementPlan(c HTTPContext) error {
 	t, ok, err := a.resolveClusterPartition(c)
 	if !ok {
 		return err
@@ -1195,7 +1198,7 @@ func (a AdminServer) clusterPartitionPlacementPlan(c fh.Ctx) error {
 	return writeBrokerJSON(c, plan)
 }
 
-func (a AdminServer) clusterPartitionEpoch(c fh.Ctx) error {
+func (a AdminServer) clusterPartitionEpoch(c HTTPContext) error {
 	t, ok, err := a.resolveClusterPartition(c)
 	if !ok {
 		return err
@@ -1216,7 +1219,7 @@ func (a AdminServer) clusterPartitionEpoch(c fh.Ctx) error {
 	return writeBrokerJSON(c, partition)
 }
 
-func (a AdminServer) writeControllerError(c fh.Ctx, err error) error {
+func (a AdminServer) writeControllerError(c HTTPContext, err error) error {
 	switch {
 	case errors.Is(err, cluster.ErrNotLeader), errors.Is(err, cluster.ErrLeaderLost):
 		var retry *RetryError
@@ -1299,12 +1302,12 @@ func (a AdminServer) isAllowedOrigin(origin string) bool {
 	return false
 }
 
-func (a AdminServer) clusterStatus(c fh.Ctx) error {
+func (a AdminServer) clusterStatus(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "cluster topology") {
 		return nil
 	}
-	if c.Method() != fh.MethodGET {
-		return httpError(c, "method not allowed", fh.StatusMethodNotAllowed)
+	if c.Method() != http.MethodGet {
+		return httpError(c, "method not allowed", http.StatusMethodNotAllowed)
 	}
 	resp := map[string]any{
 		"mode":    string(a.Broker.cfg.Mode),
@@ -1330,7 +1333,7 @@ func (a AdminServer) clusterStatus(c fh.Ctx) error {
 	return writeBrokerJSON(c, resp)
 }
 
-func (a AdminServer) clusterTransactionPrune(c fh.Ctx) error {
+func (a AdminServer) clusterTransactionPrune(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "cluster transactions") {
 		return nil
 	}
@@ -1367,7 +1370,7 @@ func (a AdminServer) clusterTransactionPrune(c fh.Ctx) error {
 
 // clusterTransaction returns one quorum-confirmed coordinator record. It is
 // keyed by query parameter because transaction IDs may contain path separators.
-func (a AdminServer) clusterTransaction(c fh.Ctx) error {
+func (a AdminServer) clusterTransaction(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "cluster transactions") {
 		return nil
 	}
@@ -1404,7 +1407,7 @@ func (a AdminServer) clusterTransaction(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]any{"transactions": transactions, "next_cursor": next})
 }
 
-func (a AdminServer) clusterUpgradePlan(c fh.Ctx) error {
+func (a AdminServer) clusterUpgradePlan(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "cluster upgrade planning") {
 		return nil
 	}
@@ -1585,7 +1588,7 @@ func sortedRaftIDs(ids map[uint64]struct{}) []uint64 {
 	return result
 }
 
-func (a AdminServer) clusterNodes(c fh.Ctx) error {
+func (a AdminServer) clusterNodes(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "cluster membership") {
 		return nil
 	}
@@ -1612,7 +1615,7 @@ func (a AdminServer) clusterNodes(c fh.Ctx) error {
 
 // controllerQuorum returns the controller quorum for a metadata route, or
 // ok=false after writing a response when the route cannot be served.
-func (a AdminServer) controllerQuorum(c fh.Ctx, resource string) (*cluster.ControllerQuorum, bool, error) {
+func (a AdminServer) controllerQuorum(c HTTPContext, resource string) (*cluster.ControllerQuorum, bool, error) {
 	if rejectScopedControlPlane(c, resource) {
 		return nil, false, nil
 	}
@@ -1624,7 +1627,7 @@ func (a AdminServer) controllerQuorum(c fh.Ctx, resource string) (*cluster.Contr
 
 // clusterMetadataNodesList lists the replicated logical node registry. These
 // records are controller metadata and are distinct from Raft voter membership.
-func (a AdminServer) clusterMetadataNodesList(c fh.Ctx) error {
+func (a AdminServer) clusterMetadataNodesList(c HTTPContext) error {
 	cq, ok, err := a.controllerQuorum(c, "cluster metadata nodes")
 	if !ok {
 		return err
@@ -1636,7 +1639,7 @@ func (a AdminServer) clusterMetadataNodesList(c fh.Ctx) error {
 	return writeBrokerJSON(c, nodes)
 }
 
-func (a AdminServer) clusterMetadataNodesRegister(c fh.Ctx) error {
+func (a AdminServer) clusterMetadataNodesRegister(c HTTPContext) error {
 	cq, ok, err := a.controllerQuorum(c, "cluster metadata nodes")
 	if !ok {
 		return err
@@ -1665,7 +1668,7 @@ func (a AdminServer) clusterMetadataNodesRegister(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]any{"status": "registered", "id": id})
 }
 
-func (a AdminServer) clusterMetadataNodeDeregister(c fh.Ctx) error {
+func (a AdminServer) clusterMetadataNodeDeregister(c HTTPContext) error {
 	cq, ok, err := a.controllerQuorum(c, "cluster metadata nodes")
 	if !ok {
 		return err
@@ -1680,7 +1683,7 @@ func (a AdminServer) clusterMetadataNodeDeregister(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]any{"status": "deregistered", "id": id})
 }
 
-func (a AdminServer) clusterMetadataSchemasList(c fh.Ctx) error {
+func (a AdminServer) clusterMetadataSchemasList(c HTTPContext) error {
 	cq, ok, err := a.controllerQuorum(c, "cluster metadata schemas")
 	if !ok {
 		return err
@@ -1700,7 +1703,7 @@ func (a AdminServer) clusterMetadataSchemasList(c fh.Ctx) error {
 	return writeBrokerJSON(c, schemas)
 }
 
-func (a AdminServer) clusterMetadataSchemasRegister(c fh.Ctx) error {
+func (a AdminServer) clusterMetadataSchemasRegister(c HTTPContext) error {
 	cq, ok, err := a.controllerQuorum(c, "cluster metadata schemas")
 	if !ok {
 		return err
@@ -1721,7 +1724,7 @@ func (a AdminServer) clusterMetadataSchemasRegister(c fh.Ctx) error {
 }
 
 // schemaTarget validates the :name/:version schema route parameters.
-func (a AdminServer) schemaTarget(c fh.Ctx) (*cluster.ControllerQuorum, string, string, bool, error) {
+func (a AdminServer) schemaTarget(c HTTPContext) (*cluster.ControllerQuorum, string, string, bool, error) {
 	cq, ok, err := a.controllerQuorum(c, "cluster metadata schemas")
 	if !ok {
 		return nil, "", "", false, err
@@ -1734,7 +1737,7 @@ func (a AdminServer) schemaTarget(c fh.Ctx) (*cluster.ControllerQuorum, string, 
 	return cq, name, version, true, nil
 }
 
-func (a AdminServer) clusterMetadataSchema(c fh.Ctx) error {
+func (a AdminServer) clusterMetadataSchema(c HTTPContext) error {
 	cq, name, version, ok, err := a.schemaTarget(c)
 	if !ok {
 		return err
@@ -1746,7 +1749,7 @@ func (a AdminServer) clusterMetadataSchema(c fh.Ctx) error {
 	return writeBrokerJSON(c, definition)
 }
 
-func (a AdminServer) clusterMetadataSchemaDeprecate(c fh.Ctx) error {
+func (a AdminServer) clusterMetadataSchemaDeprecate(c HTTPContext) error {
 	cq, name, version, ok, err := a.schemaTarget(c)
 	if !ok {
 		return err
@@ -1780,7 +1783,7 @@ func aclPrincipalView(principal cluster.ACLPrincipal) clusterACLPrincipalView {
 	}
 }
 
-func (a AdminServer) clusterMetadataACLsList(c fh.Ctx) error {
+func (a AdminServer) clusterMetadataACLsList(c HTTPContext) error {
 	cq, ok, err := a.controllerQuorum(c, "cluster metadata ACLs")
 	if !ok {
 		return err
@@ -1796,7 +1799,7 @@ func (a AdminServer) clusterMetadataACLsList(c fh.Ctx) error {
 	return writeBrokerJSON(c, views)
 }
 
-func (a AdminServer) clusterMetadataACLsPut(c fh.Ctx) error {
+func (a AdminServer) clusterMetadataACLsPut(c HTTPContext) error {
 	cq, ok, err := a.controllerQuorum(c, "cluster metadata ACLs")
 	if !ok {
 		return err
@@ -1827,7 +1830,7 @@ func (a AdminServer) clusterMetadataACLsPut(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]any{"status": "stored", "name": body.Name})
 }
 
-func (a AdminServer) aclTarget(c fh.Ctx) (*cluster.ControllerQuorum, string, bool, error) {
+func (a AdminServer) aclTarget(c HTTPContext) (*cluster.ControllerQuorum, string, bool, error) {
 	cq, ok, err := a.controllerQuorum(c, "cluster metadata ACLs")
 	if !ok {
 		return nil, "", false, err
@@ -1839,7 +1842,7 @@ func (a AdminServer) aclTarget(c fh.Ctx) (*cluster.ControllerQuorum, string, boo
 	return cq, name, true, nil
 }
 
-func (a AdminServer) clusterMetadataACL(c fh.Ctx) error {
+func (a AdminServer) clusterMetadataACL(c HTTPContext) error {
 	cq, name, ok, err := a.aclTarget(c)
 	if !ok {
 		return err
@@ -1851,7 +1854,7 @@ func (a AdminServer) clusterMetadataACL(c fh.Ctx) error {
 	return writeBrokerJSON(c, aclPrincipalView(principal))
 }
 
-func (a AdminServer) clusterMetadataACLRevoke(c fh.Ctx) error {
+func (a AdminServer) clusterMetadataACLRevoke(c HTTPContext) error {
 	cq, name, ok, err := a.aclTarget(c)
 	if !ok {
 		return err
@@ -1863,21 +1866,21 @@ func (a AdminServer) clusterMetadataACLRevoke(c fh.Ctx) error {
 }
 
 // clusterNodePeer resolves the :node Raft peer ID for membership routes.
-func (a AdminServer) clusterNodePeer(c fh.Ctx) (uint64, bool, error) {
+func (a AdminServer) clusterNodePeer(c HTTPContext) (uint64, bool, error) {
 	if rejectScopedControlPlane(c, "cluster membership") {
 		return 0, false, nil
 	}
 	if a.Distributed == nil {
 		return 0, false, WriteBrokerError(c, ErrUnsupportedMode)
 	}
-	peerID, err := strconv.ParseUint(c.Params("node"), 10, 64)
+	peerID, err := strconv.ParseUint(c.Param("node"), 10, 64)
 	if err != nil || peerID == 0 {
 		return 0, false, WriteBrokerError(c, ErrInvalidMessage)
 	}
 	return peerID, true, nil
 }
 
-func (a AdminServer) clusterNodeDrain(c fh.Ctx) error {
+func (a AdminServer) clusterNodeDrain(c HTTPContext) error {
 	peerID, ok, err := a.clusterNodePeer(c)
 	if !ok {
 		return err
@@ -1889,7 +1892,7 @@ func (a AdminServer) clusterNodeDrain(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]any{"status": "draining", "node": node})
 }
 
-func (a AdminServer) clusterNodeDrainComplete(c fh.Ctx) error {
+func (a AdminServer) clusterNodeDrainComplete(c HTTPContext) error {
 	peerID, ok, err := a.clusterNodePeer(c)
 	if !ok {
 		return err
@@ -1901,7 +1904,7 @@ func (a AdminServer) clusterNodeDrainComplete(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]any{"status": "left", "node": node})
 }
 
-func (a AdminServer) clusterNodeRemovalPlan(c fh.Ctx) error {
+func (a AdminServer) clusterNodeRemovalPlan(c HTTPContext) error {
 	peerID, ok, err := a.clusterNodePeer(c)
 	if !ok {
 		return err
@@ -1913,7 +1916,7 @@ func (a AdminServer) clusterNodeRemovalPlan(c fh.Ctx) error {
 	return writeBrokerJSON(c, plan)
 }
 
-func (a AdminServer) clusterNodePromote(c fh.Ctx) error {
+func (a AdminServer) clusterNodePromote(c HTTPContext) error {
 	peerID, ok, err := a.clusterNodePeer(c)
 	if !ok {
 		return err
@@ -1924,7 +1927,7 @@ func (a AdminServer) clusterNodePromote(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]any{"status": "promoted", "peer_id": peerID, "role": "voter"})
 }
 
-func (a AdminServer) clusterNodeRemove(c fh.Ctx) error {
+func (a AdminServer) clusterNodeRemove(c HTTPContext) error {
 	peerID, ok, err := a.clusterNodePeer(c)
 	if !ok {
 		return err
@@ -1935,7 +1938,7 @@ func (a AdminServer) clusterNodeRemove(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]any{"status": "ok", "peer_id": peerID})
 }
 
-func (a AdminServer) clusterLeadership(c fh.Ctx) error {
+func (a AdminServer) clusterLeadership(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "cluster leadership") {
 		return nil
 	}

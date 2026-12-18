@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 type invoice struct {
@@ -196,7 +196,7 @@ func TestStoreHealthFencingDegradedMode(t *testing.T) {
 	admin := AdminServer{Broker: b, InsecureDev: true}
 	req := newTestRequest("GET", "/readyz", nil)
 	rec := serveTest(t, admin.App(), req)
-	if rec.Code != fh.StatusServiceUnavailable {
+	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 Service Unavailable from /readyz when fenced, got %d", rec.Code)
 	}
 }

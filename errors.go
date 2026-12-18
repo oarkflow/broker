@@ -4,10 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"github.com/oarkflow/broker/pkg/httpx"
 )
 
 var (
@@ -260,48 +261,48 @@ func SentinelForCode(code string) (error, bool) {
 // and a retryable condition from a permanent one.
 func HTTPStatusForError(err error) int {
 	if err == nil {
-		return fh.StatusOK
+		return http.StatusOK
 	}
 	if requestBodyTooLarge(err) {
-		return fh.StatusPayloadTooLarge
+		return http.StatusRequestEntityTooLarge
 	}
 	if IsPermanent(err) {
-		return fh.StatusBadRequest
+		return http.StatusBadRequest
 	}
 	switch {
 	case errors.Is(err, ErrUnauthenticated):
-		return fh.StatusUnauthorized
+		return http.StatusUnauthorized
 	case errors.Is(err, ErrUnauthorized), errors.Is(err, ErrConsumerBanned):
-		return fh.StatusForbidden
+		return http.StatusForbidden
 	case errors.Is(err, ErrLeaseLost), errors.Is(err, ErrOffsetConflict):
-		return fh.StatusConflict
+		return http.StatusConflict
 	case errors.Is(err, ErrInvalidMessage), errors.Is(err, ErrPermanent), errors.Is(err, ErrUnsupportedMode):
-		return fh.StatusBadRequest
+		return http.StatusBadRequest
 	case errors.Is(err, ErrMessageTooLarge):
-		return fh.StatusPayloadTooLarge
+		return http.StatusRequestEntityTooLarge
 	case errors.Is(err, ErrCursorExpired):
-		return fh.StatusGone
+		return http.StatusGone
 	case errors.Is(err, ErrQueueNotFound), errors.Is(err, ErrTopicNotFound),
 		errors.Is(err, ErrStreamNotFound), errors.Is(err, ErrMessageNotFound),
 		errors.Is(err, ErrPartitionNotFound), errors.Is(err, ErrSchemaNotFound), errors.Is(err, ErrClusterNodeNotFound), errors.Is(err, ErrClusterACLPrincipalNotFound), errors.Is(err, ErrClusterTransactionNotFound):
-		return fh.StatusNotFound
+		return http.StatusNotFound
 	case errors.Is(err, ErrDuplicateMessage), errors.Is(err, ErrTaskAlreadyExists),
 		errors.Is(err, ErrClusterNodeInUse), errors.Is(err, ErrClusterNodeUnavailable),
 		errors.Is(err, ErrClusterChangePending), errors.Is(err, ErrPartitionReassignmentRequired),
 		errors.Is(err, ErrPartitionTransferRequired):
-		return fh.StatusConflict
+		return http.StatusConflict
 	case errors.Is(err, ErrCancelled):
-		return fh.StatusRequestTimeout
+		return http.StatusRequestTimeout
 	case errors.Is(err, ErrBackpressure), errors.Is(err, ErrRateLimited), errors.Is(err, ErrThrottled):
-		return fh.StatusTooManyRequests
+		return http.StatusTooManyRequests
 	case errors.Is(err, ErrPublishTimeout), errors.Is(err, ErrRequestTimeout):
-		return fh.StatusGatewayTimeout
+		return http.StatusGatewayTimeout
 	case errors.Is(err, ErrBrokerUnavailable), errors.Is(err, ErrStorageUnavailable),
 		errors.Is(err, ErrQuorumUnavailable), errors.Is(err, ErrNotLeader),
 		errors.Is(err, ErrStaleEpoch), errors.Is(err, ErrStopped):
-		return fh.StatusServiceUnavailable
+		return http.StatusServiceUnavailable
 	default:
-		return fh.StatusConflict
+		return http.StatusConflict
 	}
 }
 
@@ -323,7 +324,7 @@ type wireErrorBody struct {
 // The body is additive: a client that does not understand it still sees a
 // non-empty message, and WriteBrokerError keeps the message text identical to
 // err.Error() so existing string-matching clients keep working.
-func WriteBrokerError(c fh.Ctx, err error) error {
+func WriteBrokerError(c HTTPContext, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -337,13 +338,9 @@ func WriteBrokerError(c fh.Ctx, err error) error {
 	return writeBrokerJSONStatus(c, HTTPStatusForError(err), wireError{Error: body})
 }
 
-// requestBodyTooLarge reports whether err is fh's request-body limit error.
+// requestBodyTooLarge reports whether err is a request-body limit error.
 func requestBodyTooLarge(err error) bool {
-	if errors.Is(err, fh.ErrBodyTooLarge) {
-		return true
-	}
-	var he *fh.HTTPError
-	return errors.As(err, &he) && he.Status == fh.StatusPayloadTooLarge
+	return errors.Is(err, httpx.ErrBodyTooLarge)
 }
 
 // RemoteError is a broker error recovered from the wire. It unwraps to the

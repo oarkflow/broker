@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
+
+	"github.com/oarkflow/broker/pkg/httpx"
 )
 
 func TestTenantScopedPrincipalCannotCrossTenant(t *testing.T) {
@@ -137,7 +139,7 @@ func TestTenantScopedCredentialCannotAccessGlobalRoutes(t *testing.T) {
 		Tenants:     []string{"a"},
 	})}.App())
 	defer server.Close()
-	for _, method := range []string{fh.MethodGET, fh.MethodPOST} {
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
 		req, err := newHTTPRequest(method, server.URL+"/routes", bytes.NewBufferString(`{"name":"private"}`))
 		if err != nil {
 			t.Fatal(err)
@@ -148,7 +150,7 @@ func TestTenantScopedCredentialCannotAccessGlobalRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != fh.StatusForbidden {
+		if resp.StatusCode != http.StatusForbidden {
 			t.Fatalf("%s /routes status=%d, want 403", method, resp.StatusCode)
 		}
 	}
@@ -190,7 +192,7 @@ func TestSSESecureDefaultAndTenantBroadcastFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != fh.StatusUnauthorized {
+	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("SSE without configured authentication status=%d", resp.StatusCode)
 	}
 	tenantA := AdminPrincipal{Name: "a", Tenants: []string{"a"}}
@@ -240,27 +242,27 @@ func TestAdminServerRequiresAuthAndACL(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != fh.StatusUnauthorized {
+	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected unauthorized without token, got %d", resp.StatusCode)
 	}
-	req, _ := newHTTPRequest(fh.MethodPOST, srv.URL+"/publish", bytes.NewBufferString(`{"queue":"q","payload":{"x":1}}`))
+	req, _ := newHTTPRequest(http.MethodPost, srv.URL+"/publish", bytes.NewBufferString(`{"queue":"q","payload":{"x":1}}`))
 	req.Header.Set("Authorization", "Bearer read-token")
 	resp, err = testHTTP.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != fh.StatusForbidden {
+	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected forbidden for reader publish, got %d", resp.StatusCode)
 	}
-	req, _ = newHTTPRequest(fh.MethodPOST, srv.URL+"/publish", bytes.NewBufferString(`{"queue":"q","payload":{"x":1}}`))
+	req, _ = newHTTPRequest(http.MethodPost, srv.URL+"/publish", bytes.NewBufferString(`{"queue":"q","payload":{"x":1}}`))
 	req.Header.Set("Authorization", "Bearer admin-token")
 	resp, err = testHTTP.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != fh.StatusOK {
+	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected admin publish ok, got %d", resp.StatusCode)
 	}
 }
@@ -298,16 +300,16 @@ func TestACLCertificateIdentityMapping(t *testing.T) {
 	// Attach the verified chain the way fh's TLS listener does, then
 	// authenticate through the request context.
 	server := AdminServer{ACL: acl}
-	app := fh.New(fh.WithStartupBannerDisabled(true))
-	app.Get("/stats", func(c fh.Ctx) error {
-		c.SetContext(fh.WithTLSState(c.Context(), tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{certificate}}}))
+	app := NewHTTPApp(HTTPServerOptions{})
+	app.Get("/stats", func(c HTTPContext) error {
+		c.SetContext(httpx.WithTLSState(c.Context(), tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{certificate}}}))
 		got, ok := server.authenticate(c)
 		if !ok || got.Name != "mtls-worker" {
 			t.Errorf("HTTP certificate mapping principal=%+v ok=%t", got, ok)
 		}
-		return c.SendStatus(fh.StatusNoContent)
+		return c.SendStatus(http.StatusNoContent)
 	})
-	serveTest(t, app, newTestRequest(fh.MethodGET, "/stats", nil))
+	serveTest(t, app, newTestRequest(http.MethodGet, "/stats", nil))
 }
 
 func TestACLPrincipalAdmissionLimits(t *testing.T) {
@@ -352,7 +354,7 @@ func TestAdminServerRejectsOversizedBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != fh.StatusBadRequest && resp.StatusCode != fh.StatusPayloadTooLarge {
+	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected body limit failure, got %d", resp.StatusCode)
 	}
 }

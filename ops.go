@@ -6,27 +6,26 @@ import (
 	"errors"
 	"log"
 	"net"
+	"net/http"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/oarkflow/fh"
 )
 
 type OpsServer struct {
 	broker    *Broker
-	app       *fh.App
+	app       HTTPApp
 	addr      string
 	opts      HTTPServerOptions
 	startedAt time.Time
 	lifecycle *opsLifecycle
 	// authorizeOpsRead protects operational data such as metrics, detailed
 	// statistics, and cluster topology. Health probes remain public.
-	authorizeOpsRead func(fh.Ctx) bool
+	authorizeOpsRead func(HTTPContext) bool
 	// authorizeClusterMutation is required before the operational API may alter
 	// Raft membership.
-	authorizeClusterMutation func(fh.Ctx) bool
+	authorizeClusterMutation func(HTTPContext) bool
 	maxBodyBytes             int64
 }
 
@@ -40,12 +39,14 @@ type opsLifecycle struct {
 type OpsConfig struct {
 	ListenAddr string
 	Broker     *Broker
+	// AppFactory optionally supplies an interchangeable HTTPApp implementation.
+	AppFactory HTTPAppFactory
 	// AuthorizeOpsRead must authenticate and authorize detailed operational
 	// reads. A nil callback disables metrics, stats, and cluster-state routes.
-	AuthorizeOpsRead func(fh.Ctx) bool
+	AuthorizeOpsRead func(HTTPContext) bool
 	// AuthorizeClusterMutation must authenticate and authorize requests to
 	// change cluster membership. A nil callback disables membership mutations.
-	AuthorizeClusterMutation func(fh.Ctx) bool
+	AuthorizeClusterMutation func(HTTPContext) bool
 	// MaxBodyBytes limits JSON requests to the operational API. Defaults to 1 MiB.
 	MaxBodyBytes      int64
 	ReadTimeout       time.Duration
@@ -99,11 +100,12 @@ func NewOpsServer(cfg OpsConfig) *OpsServer {
 			WriteTimeout:      cfg.WriteTimeout,
 			IdleTimeout:       cfg.IdleTimeout,
 			MaxBodyBytes:      maxBodyBytes + 1<<20,
+			AppFactory:        cfg.AppFactory,
 		},
 	}
 }
 
-func (s *OpsServer) registerProbes(app *fh.App) {
+func (s *OpsServer) registerProbes(app HTTPApp) {
 	app.Get("/healthz", s.handleHealthz)
 	app.Get("/readyz", s.handleReadyz)
 	app.Get("/metricsz", s.requireOpsRead, s.handleMetrics)
@@ -132,7 +134,7 @@ func (s *OpsServer) Stop() error {
 	return ShutdownHTTPApp(ctx, s.app)
 }
 
-func (s *OpsServer) start(register func(*fh.App)) error {
+func (s *OpsServer) start(register func(HTTPApp)) error {
 	s.lifecycle.mu.Lock()
 	defer s.lifecycle.mu.Unlock()
 	if s.lifecycle.started || s.lifecycle.stopped {
@@ -142,7 +144,10 @@ func (s *OpsServer) start(register func(*fh.App)) error {
 	if err != nil {
 		return err
 	}
-	app := NewHTTPApp(s.opts, fh.WithNotFoundHandler(plainNotFound), fh.WithMethodNotAllowedHandler(opsMethodNotAllowed))
+	opts := s.opts
+	opts.NotFoundHandler = plainNotFound
+	opts.MethodNotAllowedHandler = opsMethodNotAllowed
+	app := NewHTTPApp(opts)
 	app.Use(s.limitRequestBody)
 	register(app)
 	s.app = app
@@ -157,38 +162,38 @@ func (s *OpsServer) start(register func(*fh.App)) error {
 }
 
 // opsJSON writes v as the operational API's JSON response.
-func opsJSON(c fh.Ctx, status int, v any) error {
+func opsJSON(c HTTPContext, status int, v any) error {
 	return writeBrokerJSONStatus(c, status, v)
 }
 
-func opsError(c fh.Ctx, status int, msg string) error {
+func opsError(c HTTPContext, status int, msg string) error {
 	return opsJSON(c, status, map[string]string{"error": msg})
 }
 
-func opsMethodNotAllowed(c fh.Ctx, allowed []string) error {
-	c.Set("Allow", strings.Join(allowed, ", "))
-	return opsError(c, fh.StatusMethodNotAllowed, "method not allowed")
+func opsMethodNotAllowed(c HTTPContext, allowed []string) error {
+	c.SetHeader("Allow", strings.Join(allowed, ", "))
+	return opsError(c, http.StatusMethodNotAllowed, "method not allowed")
 }
 
-func (s *OpsServer) handleHealthz(c fh.Ctx) error {
-	return opsJSON(c, fh.StatusOK, map[string]string{"status": "ok"})
+func (s *OpsServer) handleHealthz(c HTTPContext) error {
+	return opsJSON(c, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (s *OpsServer) handleReadyz(c fh.Ctx) error {
+func (s *OpsServer) handleReadyz(c HTTPContext) error {
 	if s.broker.State() == BrokerRunning && s.broker.checkStore(c.Context()).Status != "fail" {
-		return opsJSON(c, fh.StatusOK, map[string]string{"status": "ok"})
+		return opsJSON(c, http.StatusOK, map[string]string{"status": "ok"})
 	}
-	return opsJSON(c, fh.StatusServiceUnavailable, map[string]string{
+	return opsJSON(c, http.StatusServiceUnavailable, map[string]string{
 		"status": "not ready",
 		"state":  string(s.broker.State()),
 	})
 }
 
-func (s *OpsServer) handleMetrics(c fh.Ctx) error {
-	return opsJSON(c, fh.StatusOK, s.broker.Metrics())
+func (s *OpsServer) handleMetrics(c HTTPContext) error {
+	return opsJSON(c, http.StatusOK, s.broker.Metrics())
 }
 
-func (s *OpsServer) handleStats(c fh.Ctx) error {
+func (s *OpsServer) handleStats(c HTTPContext) error {
 	storeStats, _ := s.broker.store.Stats(context.Background())
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
@@ -205,14 +210,14 @@ func (s *OpsServer) handleStats(c fh.Ctx) error {
 		resp.LastGCDuration = time.Duration(mem.PauseNs[(mem.NumGC-1)%256]).String()
 		resp.PauseTotal = time.Duration(mem.PauseTotalNs).String()
 	}
-	return opsJSON(c, fh.StatusOK, resp)
+	return opsJSON(c, http.StatusOK, resp)
 }
 
-func (s *OpsServer) handleCluster(c fh.Ctx) error {
+func (s *OpsServer) handleCluster(c HTTPContext) error {
 	if s.broker.cluster == nil {
-		return opsError(c, fh.StatusNotFound, "cluster not available")
+		return opsError(c, http.StatusNotFound, "cluster not available")
 	}
-	return opsJSON(c, fh.StatusOK, map[string]any{
+	return opsJSON(c, http.StatusOK, map[string]any{
 		"self":         s.broker.cluster.Self(),
 		"leader":       s.broker.cluster.Leader(),
 		"is_leader":    s.broker.cluster.IsLeader(),
@@ -223,12 +228,12 @@ func (s *OpsServer) handleCluster(c fh.Ctx) error {
 }
 
 // requireOpsRead is middleware guarding detailed operational reads.
-func (s *OpsServer) requireOpsRead(c fh.Ctx) error {
+func (s *OpsServer) requireOpsRead(c HTTPContext) error {
 	if s.authorizeOpsRead == nil {
-		return opsError(c, fh.StatusServiceUnavailable, "operational reads are disabled: no authorizer is configured")
+		return opsError(c, http.StatusServiceUnavailable, "operational reads are disabled: no authorizer is configured")
 	}
 	if !s.authorizeOpsRead(c) {
-		return opsError(c, fh.StatusForbidden, "forbidden")
+		return opsError(c, http.StatusForbidden, "forbidden")
 	}
 	return c.Next()
 }
@@ -248,7 +253,7 @@ func NewDistributedOpsServer(cfg OpsConfig, dist *DistributedBroker) *Distribute
 }
 
 func (s *DistributedOpsServer) Start() error {
-	return s.start(func(app *fh.App) {
+	return s.start(func(app HTTPApp) {
 		s.registerProbes(app)
 		app.Post("/cluster/join", s.requireClusterMutation, s.handleClusterJoin)
 		app.Post("/cluster/promote", s.requireClusterMutation, s.handleClusterPromote)
@@ -257,7 +262,7 @@ func (s *DistributedOpsServer) Start() error {
 	})
 }
 
-func (s *DistributedOpsServer) handleClusterJoin(c fh.Ctx) error {
+func (s *DistributedOpsServer) handleClusterJoin(c HTTPContext) error {
 	var body struct {
 		Addr string `json:"addr"`
 	}
@@ -266,7 +271,7 @@ func (s *DistributedOpsServer) handleClusterJoin(c fh.Ctx) error {
 	}
 	peerID, err := s.dist.AddRaftLearner(c.Context(), body.Addr)
 	if err != nil {
-		return opsError(c, fh.StatusInternalServerError, err.Error())
+		return opsError(c, http.StatusInternalServerError, err.Error())
 	}
 	role := s.dist.RaftPeerRole(peerID)
 	result := "learner_added"
@@ -277,10 +282,10 @@ func (s *DistributedOpsServer) handleClusterJoin(c fh.Ctx) error {
 	if peerID != 0 {
 		response["peer_id"] = peerID
 	}
-	return opsJSON(c, fh.StatusOK, response)
+	return opsJSON(c, http.StatusOK, response)
 }
 
-func (s *DistributedOpsServer) handleClusterPromote(c fh.Ctx) error {
+func (s *DistributedOpsServer) handleClusterPromote(c HTTPContext) error {
 	var body struct {
 		PeerID uint64 `json:"peer_id"`
 	}
@@ -288,12 +293,12 @@ func (s *DistributedOpsServer) handleClusterPromote(c fh.Ctx) error {
 		return err
 	}
 	if err := s.dist.PromoteRaftLearner(c.Context(), body.PeerID); err != nil {
-		return opsError(c, fh.StatusConflict, err.Error())
+		return opsError(c, http.StatusConflict, err.Error())
 	}
-	return opsJSON(c, fh.StatusOK, map[string]any{"status": "promoted", "peer_id": body.PeerID, "role": "voter"})
+	return opsJSON(c, http.StatusOK, map[string]any{"status": "promoted", "peer_id": body.PeerID, "role": "voter"})
 }
 
-func (s *DistributedOpsServer) handleClusterLeave(c fh.Ctx) error {
+func (s *DistributedOpsServer) handleClusterLeave(c HTTPContext) error {
 	var body struct {
 		ID string `json:"id"`
 	}
@@ -301,24 +306,24 @@ func (s *DistributedOpsServer) handleClusterLeave(c fh.Ctx) error {
 		return err
 	}
 	if err := s.dist.RemoveNode(body.ID); err != nil {
-		return opsError(c, fh.StatusInternalServerError, err.Error())
+		return opsError(c, http.StatusInternalServerError, err.Error())
 	}
-	return opsJSON(c, fh.StatusOK, map[string]string{"status": "ok"})
+	return opsJSON(c, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // requireClusterMutation is middleware guarding Raft membership changes.
-func (s *DistributedOpsServer) requireClusterMutation(c fh.Ctx) error {
+func (s *DistributedOpsServer) requireClusterMutation(c HTTPContext) error {
 	if s.authorizeClusterMutation == nil {
-		return opsError(c, fh.StatusServiceUnavailable, "cluster membership changes are disabled: no authorizer is configured")
+		return opsError(c, http.StatusServiceUnavailable, "cluster membership changes are disabled: no authorizer is configured")
 	}
 	if !s.authorizeClusterMutation(c) {
-		return opsError(c, fh.StatusForbidden, "forbidden")
+		return opsError(c, http.StatusForbidden, "forbidden")
 	}
 	return c.Next()
 }
 
-func (s *DistributedOpsServer) handleRaftState(c fh.Ctx) error {
-	return opsJSON(c, fh.StatusOK, RaftStateResponse{
+func (s *DistributedOpsServer) handleRaftState(c HTTPContext) error {
+	return opsJSON(c, http.StatusOK, RaftStateResponse{
 		State:        s.dist.RaftState(),
 		Term:         s.dist.raft.CurrentTerm(),
 		CommitIndex:  s.dist.raft.CommitIndex(),
@@ -330,18 +335,18 @@ func (s *DistributedOpsServer) handleRaftState(c fh.Ctx) error {
 }
 
 // limitRequestBody bounds operational request bodies to maxBodyBytes.
-func (s *OpsServer) limitRequestBody(c fh.Ctx) error {
-	if err := fh.LimitRequestBody(c, s.maxBodyBytes); err != nil {
-		return opsError(c, fh.StatusPayloadTooLarge, "request body too large")
+func (s *OpsServer) limitRequestBody(c HTTPContext) error {
+	if err := c.LimitBody(s.maxBodyBytes); err != nil {
+		return opsError(c, http.StatusRequestEntityTooLarge, "request body too large")
 	}
 	return c.Next()
 }
 
 // decodeJSONBody decodes the request body into dst. When it returns ok=false
 // the 400 response has been written and the handler should return err.
-func (s *OpsServer) decodeJSONBody(c fh.Ctx, dst any) (ok bool, err error) {
+func (s *OpsServer) decodeJSONBody(c HTTPContext, dst any) (ok bool, err error) {
 	if err := json.Unmarshal(c.Body(), dst); err != nil {
-		return false, opsError(c, fh.StatusBadRequest, err.Error())
+		return false, opsError(c, http.StatusBadRequest, err.Error())
 	}
 	return true, nil
 }

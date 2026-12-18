@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 // wsTestClient is a minimal RFC 6455 client used to exercise the fh WebSocket
@@ -67,7 +67,7 @@ func dialWebSocket(t *testing.T, addr, path string, header map[string]string) (*
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status != fh.StatusSwitchingProtocols {
+	if status != http.StatusSwitchingProtocols {
 		_ = conn.Close()
 		return nil, status
 	}
@@ -137,7 +137,7 @@ func TestRFC6455AuthenticationAndTenantPublish(t *testing.T) {
 	httpServer := newTestServer(t, server.App())
 	addr := strings.TrimPrefix(httpServer.URL, "http://")
 
-	if conn, status := dialWebSocket(t, addr, "/ws", nil); conn != nil || status != fh.StatusUnauthorized {
+	if conn, status := dialWebSocket(t, addr, "/ws", nil); conn != nil || status != http.StatusUnauthorized {
 		if conn != nil {
 			conn.Close()
 		}

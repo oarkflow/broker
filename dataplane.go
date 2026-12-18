@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/oarkflow/broker/cluster"
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 type PollRequest struct {
@@ -231,7 +231,7 @@ func (p *PublishHTTPPayload) UnmarshalJSON(data []byte) error {
 // decodePublishHTTPPayload reads a publish request body. It is the same as
 // json.Decoder.Decode but needs the raw bytes so PublishHTTPPayload can apply
 // its key compatibility rules.
-func decodePublishHTTPPayload(c fh.Ctx, dst *PublishHTTPPayload) error {
+func decodePublishHTTPPayload(c HTTPContext, dst *PublishHTTPPayload) error {
 	return json.Unmarshal(c.Body(), dst)
 }
 
@@ -257,7 +257,7 @@ func (a AdminServer) registerDataPlaneRoutes(v1 adminRouter) {
 	v1.get("/consumers", PermissionConsumerRead, a.v1ConsumerList)
 	v1.post("/consumers/register", PermissionConsumerRegister, a.v1ConsumerRegister)
 	// Without this, GET would fall through to /consumers/:id with id "register".
-	v1.get("/consumers/register", PermissionConsumerRegister, allowOnly(fh.MethodPOST))
+	v1.get("/consumers/register", PermissionConsumerRegister, allowOnly(http.MethodPost))
 	consumer := v1.group("/consumers/:id")
 	consumer.get("", PermissionConsumerRead, a.v1ConsumerGet)
 	consumer.get("/events", PermissionConsumerRead, a.v1ConsumerEvents)
@@ -292,7 +292,7 @@ func (a AdminServer) registerDataPlaneRoutes(v1 adminRouter) {
 	v1.get("/tasks", PermissionTaskRead, a.v1TaskList)
 	v1.post("/tasks/submit", PermissionTaskWrite, a.v1TaskSubmit)
 	// Without this, GET would fall through to /tasks/:id with id "submit".
-	v1.get("/tasks/submit", PermissionTaskWrite, allowOnly(fh.MethodPOST))
+	v1.get("/tasks/submit", PermissionTaskWrite, allowOnly(http.MethodPost))
 	task := v1.group("/tasks/:id")
 	task.get("", PermissionTaskRead, a.v1TaskGet)
 	task.get("/result", PermissionTaskRead, a.v1TaskResult)
@@ -318,19 +318,19 @@ func (a AdminServer) registerDataPlaneRoutes(v1 adminRouter) {
 	v1.get("/groups/:group", PermissionBrokerRead, a.v1Group)
 }
 
-func (a AdminServer) v1ConsumerList(c fh.Ctx) error {
+func (a AdminServer) v1ConsumerList(c HTTPContext) error {
 	return writeBrokerJSON(c, a.Broker.Consumers().ListContext(c.Context()))
 }
 
-func (a AdminServer) v1TaskList(c fh.Ctx) error {
+func (a AdminServer) v1TaskList(c HTTPContext) error {
 	return writeBrokerJSON(c, a.Broker.ListTasks(c.Context()))
 }
 
-func (a AdminServer) v1SagaList(c fh.Ctx) error {
+func (a AdminServer) v1SagaList(c HTTPContext) error {
 	return writeBrokerJSON(c, a.Broker.SagaEngine().ListSagasContext(c.Context()))
 }
 
-func (a AdminServer) v1Saga(c fh.Ctx) error {
+func (a AdminServer) v1Saga(c HTTPContext) error {
 	s, ok := a.Broker.SagaEngine().GetSagaContext(c.Context(), pathParam(c, "id"))
 	if !ok {
 		return notFound(c)
@@ -338,14 +338,14 @@ func (a AdminServer) v1Saga(c fh.Ctx) error {
 	return writeBrokerJSON(c, &s)
 }
 
-func (a AdminServer) v1Groups(c fh.Ctx) error {
+func (a AdminServer) v1Groups(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "global consumer groups") {
 		return nil
 	}
 	return writeBrokerJSON(c, a.Broker.GroupRebalancer().ListGroups())
 }
 
-func (a AdminServer) v1Group(c fh.Ctx) error {
+func (a AdminServer) v1Group(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "global consumer groups") {
 		return nil
 	}
@@ -356,7 +356,7 @@ func (a AdminServer) v1Group(c fh.Ctx) error {
 	return writeBrokerJSON(c, g)
 }
 
-func (a AdminServer) v1BrokerState(c fh.Ctx) error {
+func (a AdminServer) v1BrokerState(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "broker lifecycle") {
 		return nil
 	}
@@ -369,7 +369,7 @@ var brokerLifecycleActions = map[string]func(*Broker, context.Context) error{
 	"resume": (*Broker).Resume,
 }
 
-func (a AdminServer) v1BrokerLifecycle(c fh.Ctx) error {
+func (a AdminServer) v1BrokerLifecycle(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "broker lifecycle") {
 		return nil
 	}
@@ -390,7 +390,7 @@ func (a AdminServer) v1BrokerLifecycle(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]any{"state": a.Broker.State(), "reason": req.Reason})
 }
 
-func (a AdminServer) v1TopicPartition(c fh.Ctx) error {
+func (a AdminServer) v1TopicPartition(c HTTPContext) error {
 	name, err := sanitizeIdentifier(pathParam(c, "topic"))
 	partition, ok := pathPartition(c, "partition")
 	if err != nil || !ok {
@@ -406,7 +406,7 @@ func (a AdminServer) v1TopicPartition(c fh.Ctx) error {
 	return writeBrokerJSON(c, msgs)
 }
 
-func (a AdminServer) v1Topic(c fh.Ctx) error {
+func (a AdminServer) v1Topic(c HTTPContext) error {
 	name, err := sanitizeIdentifier(pathParam(c, "topic"))
 	if err != nil {
 		return WriteBrokerError(c, ErrInvalidMessage)
@@ -418,10 +418,10 @@ func (a AdminServer) v1Topic(c fh.Ctx) error {
 	return writeBrokerJSON(c, msgs)
 }
 
-func (a AdminServer) v1PublishFrame(c fh.Ctx) error {
+func (a AdminServer) v1PublishFrame(c HTTPContext) error {
 	// Copy the body: decoded frames may alias it, and fh recycles request
 	// buffers once the handler returns.
-	data := c.BodyCopy()
+	data := c.Body()
 	var msg Message
 	if err := a.Broker.FrameCodec().DecodeMessage(data, &msg); err != nil {
 		return httpError(c, err.Error(), 400)
@@ -464,13 +464,13 @@ func publishOptionsFromFrame(msg Message) []PublishOption {
 	return opts
 }
 
-func (a AdminServer) v1PublishFrameBatch(c fh.Ctx) error {
-	messages, err := readFrameBatch(bytes.NewReader(c.BodyCopy()), a.Broker.FrameCodec(), 1<<20, int64(len(c.Body())))
+func (a AdminServer) v1PublishFrameBatch(c HTTPContext) error {
+	messages, err := readFrameBatch(bytes.NewReader(c.Body()), a.Broker.FrameCodec(), 1<<20, int64(len(c.Body())))
 	if err != nil {
-		return httpError(c, err.Error(), fh.StatusBadRequest)
+		return httpError(c, err.Error(), http.StatusBadRequest)
 	}
 	if len(messages) == 0 {
-		return httpError(c, "empty frame batch", fh.StatusBadRequest)
+		return httpError(c, "empty frame batch", http.StatusBadRequest)
 	}
 	if preferMinimal(c) {
 		errs, first := a.Broker.Publisher().publishMessagesMinimal(c.Context(), messages)
@@ -490,8 +490,8 @@ func (a AdminServer) v1PublishFrameBatch(c fh.Ctx) error {
 		}
 	}
 	if failed > 0 {
-		c.Set("Content-Type", "application/json")
-		c.Status(fh.StatusMultiStatus)
+		c.SetHeader("Content-Type", "application/json")
+		c.Status(http.StatusMultiStatus)
 	}
 	return writeBrokerJSON(c, map[string]any{"results": results, "errors": errorsOut, "failed": failed, "error": errorString(first)})
 }
@@ -640,7 +640,7 @@ func errorString(err error) string {
 	return err.Error()
 }
 
-func writeMinimalPublishResponse(c fh.Ctx, errs []error, first error) error {
+func writeMinimalPublishResponse(c HTTPContext, errs []error, first error) error {
 	failed := 0
 	errorsOut := make([]string, len(errs))
 	for i, err := range errs {
@@ -650,18 +650,18 @@ func writeMinimalPublishResponse(c fh.Ctx, errs []error, first error) error {
 		}
 	}
 	if failed == 0 {
-		return c.SendStatus(fh.StatusNoContent)
+		return c.SendStatus(http.StatusNoContent)
 	}
-	return writeBrokerJSONStatus(c, fh.StatusMultiStatus, map[string]any{"errors": errorsOut, "failed": failed, "error": errorString(first)})
+	return writeBrokerJSONStatus(c, http.StatusMultiStatus, map[string]any{"errors": errorsOut, "failed": failed, "error": errorString(first)})
 }
 
-func (a AdminServer) v1AckFrameBatch(c fh.Ctx) error {
-	requests, err := decodeAckFrameBatch(bytes.NewReader(c.BodyCopy()), 1<<20)
+func (a AdminServer) v1AckFrameBatch(c HTTPContext) error {
+	requests, err := decodeAckFrameBatch(bytes.NewReader(c.Body()), 1<<20)
 	if err != nil {
-		return httpError(c, err.Error(), fh.StatusBadRequest)
+		return httpError(c, err.Error(), http.StatusBadRequest)
 	}
 	if len(requests) == 0 {
-		return httpError(c, "empty ack batch", fh.StatusBadRequest)
+		return httpError(c, "empty ack batch", http.StatusBadRequest)
 	}
 	errs := make([]error, len(requests))
 	if batchStore, ok := a.Broker.store.(BatchAckStore); ok {
@@ -682,11 +682,11 @@ func (a AdminServer) v1AckFrameBatch(c fh.Ctx) error {
 		}
 	}
 	if acked == len(requests) && preferMinimal(c) {
-		return c.SendStatus(fh.StatusNoContent)
+		return c.SendStatus(http.StatusNoContent)
 	}
 	if acked != len(requests) {
-		c.Set("Content-Type", "application/json")
-		c.Status(fh.StatusMultiStatus)
+		c.SetHeader("Content-Type", "application/json")
+		c.Status(http.StatusMultiStatus)
 	}
 	return writeBrokerJSON(c, map[string]any{"acked": acked, "errors": errorsOut})
 }
@@ -759,7 +759,7 @@ func messageFromHTTPPayload(p PublishHTTPPayload) Message {
 	return msg
 }
 
-func (a AdminServer) v1Publish(c fh.Ctx) error {
+func (a AdminServer) v1Publish(c HTTPContext) error {
 	var req PublishHTTPPayload
 	if decodePublishHTTPPayload(c, &req) != nil {
 		return httpError(c, "invalid json", 400)
@@ -775,7 +775,7 @@ func (a AdminServer) v1Publish(c fh.Ctx) error {
 	}
 	return writeBrokerJSON(c, res)
 }
-func (a AdminServer) v1PublishBatch(c fh.Ctx) error {
+func (a AdminServer) v1PublishBatch(c HTTPContext) error {
 	var req struct {
 		Messages []PublishHTTPPayload `json:"messages"`
 	}
@@ -803,12 +803,12 @@ func (a AdminServer) v1PublishBatch(c fh.Ctx) error {
 		return WriteBrokerError(c, err)
 	}
 	if len(res.Errors) > 0 {
-		c.Set("Content-Type", "application/json")
-		c.Status(fh.StatusMultiStatus)
+		c.SetHeader("Content-Type", "application/json")
+		c.Status(http.StatusMultiStatus)
 	}
 	return writeBrokerJSON(c, res)
 }
-func (a AdminServer) v1Request(c fh.Ctx) error {
+func (a AdminServer) v1Request(c HTTPContext) error {
 	var req PublishHTTPPayload
 	if decodePublishHTTPPayload(c, &req) != nil {
 		return httpError(c, "invalid json", 400)
@@ -826,7 +826,7 @@ func (a AdminServer) v1Request(c fh.Ctx) error {
 	}
 	return writeBrokerJSON(c, resp)
 }
-func (a AdminServer) v1ConsumerRegister(c fh.Ctx) error {
+func (a AdminServer) v1ConsumerRegister(c HTTPContext) error {
 	var req ConsumerRegistration
 	if decodeJSON(c, &req) != nil {
 		return httpError(c, "invalid json", 400)
@@ -834,7 +834,7 @@ func (a AdminServer) v1ConsumerRegister(c fh.Ctx) error {
 	info, err := a.Broker.RegisterRemoteConsumer(c.Context(), req)
 	if err != nil {
 		if errors.Is(err, ErrUnauthorized) {
-			return httpError(c, err.Error(), fh.StatusForbidden)
+			return httpError(c, err.Error(), http.StatusForbidden)
 		}
 		return WriteBrokerError(c, err)
 	}
@@ -843,9 +843,9 @@ func (a AdminServer) v1ConsumerRegister(c fh.Ctx) error {
 
 // parsePollRequest reads a poll request from either the JSON body or the query
 // string, so both poll endpoints normalise identically.
-func parsePollRequest(c fh.Ctx) (PollRequest, bool) {
+func parsePollRequest(c HTTPContext) (PollRequest, bool) {
 	var req PollRequest
-	if c.Method() == fh.MethodPOST {
+	if c.Method() == http.MethodPost {
 		_ = decodeJSON(c, &req)
 	}
 	if req.Queue == "" {
@@ -891,7 +891,7 @@ func (a AdminServer) consumerBlocked(consumerID string) bool {
 //
 // It returns the leased messages, or ok=false when it has already written the
 // response.
-func (a AdminServer) leaseForConsumer(c fh.Ctx, req PollRequest) ([]Message, bool) {
+func (a AdminServer) leaseForConsumer(c HTTPContext, req PollRequest) ([]Message, bool) {
 	if a.Distributed != nil {
 		assigned, err := a.Distributed.hasResourcePartitions(c.Context(), cluster.PartitionResourceQueue, req.Queue)
 		if err != nil {
@@ -908,7 +908,7 @@ func (a AdminServer) leaseForConsumer(c fh.Ctx, req PollRequest) ([]Message, boo
 	}
 	tenant, err := resolveTenant(c.Context(), req.TenantID)
 	if err != nil {
-		httpError(c, err.Error(), fh.StatusForbidden)
+		httpError(c, err.Error(), http.StatusForbidden)
 		return nil, false
 	}
 	if a.consumerBlocked(req.ConsumerID) {
@@ -1035,7 +1035,7 @@ func (a AdminServer) leaseForConsumer(c fh.Ctx, req PollRequest) ([]Message, boo
 // pollRetryInterval is how long a long poll waits before re-checking the queue.
 const pollRetryInterval = 25 * time.Millisecond
 
-func (a AdminServer) v1PollFrame(c fh.Ctx) error {
+func (a AdminServer) v1PollFrame(c HTTPContext) error {
 	req, ok := parsePollRequest(c)
 	if !ok {
 		return nil
@@ -1048,16 +1048,16 @@ func (a AdminServer) v1PollFrame(c fh.Ctx) error {
 	return nil
 }
 
-func writeFrameBatch(c fh.Ctx, codec FrameCodec, msgs []Message) error {
+func writeFrameBatch(c HTTPContext, codec FrameCodec, msgs []Message) error {
 	body, err := EncodeMessageFrameBatch(nil, codec, msgs)
 	if err != nil {
 		return httpError(c, err.Error(), 500)
 	}
-	c.Set("Content-Type", "application/vnd.pool.broker.frames")
+	c.SetHeader("Content-Type", "application/vnd.pool.broker.frames")
 	return c.Send(body)
 }
 
-func (a AdminServer) v1Poll(c fh.Ctx) error {
+func (a AdminServer) v1Poll(c HTTPContext) error {
 	req, ok := parsePollRequest(c)
 	if !ok {
 		return nil
@@ -1071,7 +1071,7 @@ func (a AdminServer) v1Poll(c fh.Ctx) error {
 
 // ---- /v1/messages/:id ----
 
-func (a AdminServer) v1MessageAck(c fh.Ctx) error {
+func (a AdminServer) v1MessageAck(c HTTPContext) error {
 	id := pathParam(c, "id")
 	var req AckRequest
 	_ = decodeJSON(c, &req)
@@ -1112,8 +1112,8 @@ func (a AdminServer) v1MessageAck(c fh.Ctx) error {
 }
 
 // v1MessageNack serves nack and reject; op is the route verb.
-func (a AdminServer) v1MessageNack(op string) fh.HandlerFunc {
-	return func(c fh.Ctx) error {
+func (a AdminServer) v1MessageNack(op string) HTTPHandler {
+	return func(c HTTPContext) error {
 		id := pathParam(c, "id")
 		var req NackRequest
 		_ = decodeJSON(c, &req)
@@ -1173,7 +1173,7 @@ func (a AdminServer) v1MessageNack(op string) fh.HandlerFunc {
 	}
 }
 
-func (a AdminServer) v1MessageExtend(c fh.Ctx) error {
+func (a AdminServer) v1MessageExtend(c HTTPContext) error {
 	id := pathParam(c, "id")
 	var req LeaseRequest
 	_ = decodeJSON(c, &req)
@@ -1195,7 +1195,7 @@ func (a AdminServer) v1MessageExtend(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]bool{"ok": true})
 }
 
-func (a AdminServer) v1MessageProgress(c fh.Ctx) error {
+func (a AdminServer) v1MessageProgress(c HTTPContext) error {
 	id := pathParam(c, "id")
 	var req struct {
 		LeaseToken string   `json:"lease_token"`
@@ -1237,8 +1237,8 @@ func (a AdminServer) v1MessageProgress(c fh.Ctx) error {
 }
 
 // v1MessageRespond serves respond, complete and fail; op is the route verb.
-func (a AdminServer) v1MessageRespond(op string) fh.HandlerFunc {
-	return func(c fh.Ctx) error {
+func (a AdminServer) v1MessageRespond(op string) HTTPHandler {
+	return func(c HTTPContext) error {
 		id := pathParam(c, "id")
 		var req struct {
 			LeaseToken    string            `json:"lease_token"`
@@ -1308,7 +1308,7 @@ func (a AdminServer) v1MessageRespond(op string) fh.HandlerFunc {
 
 // consumerParam returns the :id consumer, hiding consumers outside a
 // tenant-scoped principal's tenants as not found.
-func (a AdminServer) consumerParam(c fh.Ctx) (string, bool, error) {
+func (a AdminServer) consumerParam(c HTTPContext) (string, bool, error) {
 	id := pathParam(c, "id")
 	if hasRestrictedTenantScope(c.Context()) {
 		info, ok := a.Broker.Consumers().Get(id)
@@ -1319,7 +1319,7 @@ func (a AdminServer) consumerParam(c fh.Ctx) (string, bool, error) {
 	return id, true, nil
 }
 
-func (a AdminServer) v1ConsumerGet(c fh.Ctx) error {
+func (a AdminServer) v1ConsumerGet(c HTTPContext) error {
 	id, ok, err := a.consumerParam(c)
 	if !ok {
 		return err
@@ -1331,7 +1331,7 @@ func (a AdminServer) v1ConsumerGet(c fh.Ctx) error {
 	return writeBrokerJSON(c, info)
 }
 
-func (a AdminServer) v1ConsumerHeartbeat(c fh.Ctx) error {
+func (a AdminServer) v1ConsumerHeartbeat(c HTTPContext) error {
 	id, ok, err := a.consumerParam(c)
 	if !ok {
 		return err
@@ -1339,14 +1339,14 @@ func (a AdminServer) v1ConsumerHeartbeat(c fh.Ctx) error {
 	info, err := a.Broker.RemoteConsumerHeartbeat(c.Context(), id)
 	if err != nil {
 		if errors.Is(err, ErrUnauthorized) {
-			return httpError(c, err.Error(), fh.StatusForbidden)
+			return httpError(c, err.Error(), http.StatusForbidden)
 		}
 		return httpError(c, err.Error(), 404)
 	}
 	return writeBrokerJSON(c, info)
 }
 
-func (a AdminServer) v1ConsumerSubscribe(c fh.Ctx) error {
+func (a AdminServer) v1ConsumerSubscribe(c HTTPContext) error {
 	id, ok, err := a.consumerParam(c)
 	if !ok {
 		return err
@@ -1361,14 +1361,14 @@ func (a AdminServer) v1ConsumerSubscribe(c fh.Ctx) error {
 	info, err := a.Broker.RemoteConsumerSubscribe(c.Context(), id, sub)
 	if err != nil {
 		if errors.Is(err, ErrUnauthorized) {
-			return httpError(c, err.Error(), fh.StatusForbidden)
+			return httpError(c, err.Error(), http.StatusForbidden)
 		}
 		return WriteBrokerError(c, err)
 	}
 	return writeBrokerJSON(c, info)
 }
 
-func (a AdminServer) v1ConsumerPause(c fh.Ctx) error {
+func (a AdminServer) v1ConsumerPause(c HTTPContext) error {
 	id, ok, err := a.consumerParam(c)
 	if !ok {
 		return err
@@ -1376,14 +1376,14 @@ func (a AdminServer) v1ConsumerPause(c fh.Ctx) error {
 	info, err := a.Broker.SetRemoteConsumerState(c.Context(), id, ConsumerPaused, "remote pause")
 	if err != nil {
 		if errors.Is(err, ErrUnauthorized) {
-			return httpError(c, err.Error(), fh.StatusForbidden)
+			return httpError(c, err.Error(), http.StatusForbidden)
 		}
 		return httpError(c, err.Error(), 404)
 	}
 	return writeBrokerJSON(c, info)
 }
 
-func (a AdminServer) v1ConsumerResume(c fh.Ctx) error {
+func (a AdminServer) v1ConsumerResume(c HTTPContext) error {
 	id, ok, err := a.consumerParam(c)
 	if !ok {
 		return err
@@ -1391,14 +1391,14 @@ func (a AdminServer) v1ConsumerResume(c fh.Ctx) error {
 	info, err := a.Broker.SetRemoteConsumerState(c.Context(), id, ConsumerReady, "remote resume")
 	if err != nil {
 		if errors.Is(err, ErrUnauthorized) {
-			return httpError(c, err.Error(), fh.StatusForbidden)
+			return httpError(c, err.Error(), http.StatusForbidden)
 		}
 		return httpError(c, err.Error(), 404)
 	}
 	return writeBrokerJSON(c, info)
 }
 
-func (a AdminServer) v1ConsumerDrain(c fh.Ctx) error {
+func (a AdminServer) v1ConsumerDrain(c HTTPContext) error {
 	id, ok, err := a.consumerParam(c)
 	if !ok {
 		return err
@@ -1410,7 +1410,7 @@ func (a AdminServer) v1ConsumerDrain(c fh.Ctx) error {
 	return writeBrokerJSON(c, info)
 }
 
-func (a AdminServer) v1ConsumerBan(c fh.Ctx) error {
+func (a AdminServer) v1ConsumerBan(c HTTPContext) error {
 	id, ok, err := a.consumerParam(c)
 	if !ok {
 		return err
@@ -1426,7 +1426,7 @@ func (a AdminServer) v1ConsumerBan(c fh.Ctx) error {
 	return writeBrokerJSON(c, info)
 }
 
-func (a AdminServer) v1ConsumerUnban(c fh.Ctx) error {
+func (a AdminServer) v1ConsumerUnban(c HTTPContext) error {
 	id, ok, err := a.consumerParam(c)
 	if !ok {
 		return err
@@ -1438,7 +1438,7 @@ func (a AdminServer) v1ConsumerUnban(c fh.Ctx) error {
 	return writeBrokerJSON(c, info)
 }
 
-func (a AdminServer) v1ConsumerUnregister(c fh.Ctx) error {
+func (a AdminServer) v1ConsumerUnregister(c HTTPContext) error {
 	id, ok, err := a.consumerParam(c)
 	if !ok {
 		return err
@@ -1449,7 +1449,7 @@ func (a AdminServer) v1ConsumerUnregister(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]bool{"ok": true})
 }
 
-func (a AdminServer) v1ConsumerEvents(c fh.Ctx) error {
+func (a AdminServer) v1ConsumerEvents(c HTTPContext) error {
 	id, ok, err := a.consumerParam(c)
 	if !ok {
 		return err
@@ -1473,19 +1473,19 @@ func (a AdminServer) v1ConsumerEvents(c fh.Ctx) error {
 // ---- /v1/tasks/:id ----
 
 // taskParam loads the :id task, hiding tasks outside the caller's tenants.
-func (a AdminServer) taskParam(c fh.Ctx) (taskHandle, TaskInfo, bool, error) {
+func (a AdminServer) taskParam(c HTTPContext) (taskHandle, TaskInfo, bool, error) {
 	h := taskHandle{b: a.Broker, id: pathParam(c, "id")}
 	info, err := h.Info(c.Context())
 	if err != nil {
 		return h, info, false, httpError(c, err.Error(), 404)
 	}
 	if !tenantAllowed(c.Context(), info.TenantID) {
-		return h, info, false, httpError(c, "task not found", fh.StatusNotFound)
+		return h, info, false, httpError(c, "task not found", http.StatusNotFound)
 	}
 	return h, info, true, nil
 }
 
-func (a AdminServer) v1TaskGet(c fh.Ctx) error {
+func (a AdminServer) v1TaskGet(c HTTPContext) error {
 	_, info, ok, err := a.taskParam(c)
 	if !ok {
 		return err
@@ -1493,7 +1493,7 @@ func (a AdminServer) v1TaskGet(c fh.Ctx) error {
 	return writeBrokerJSON(c, info)
 }
 
-func (a AdminServer) v1TaskResult(c fh.Ctx) error {
+func (a AdminServer) v1TaskResult(c HTTPContext) error {
 	_, info, ok, err := a.taskParam(c)
 	if !ok {
 		return err
@@ -1501,7 +1501,7 @@ func (a AdminServer) v1TaskResult(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]any{"task": info, "payload": json.RawMessage(info.Result)})
 }
 
-func (a AdminServer) v1TaskCancel(c fh.Ctx) error {
+func (a AdminServer) v1TaskCancel(c HTTPContext) error {
 	h, _, ok, err := a.taskParam(c)
 	if !ok {
 		return err
@@ -1514,7 +1514,7 @@ func (a AdminServer) v1TaskCancel(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]bool{"ok": true})
 }
 
-func (a AdminServer) v1TaskRetry(c fh.Ctx) error {
+func (a AdminServer) v1TaskRetry(c HTTPContext) error {
 	h, _, ok, err := a.taskParam(c)
 	if !ok {
 		return err
@@ -1525,7 +1525,7 @@ func (a AdminServer) v1TaskRetry(c fh.Ctx) error {
 	return writeBrokerJSON(c, map[string]bool{"ok": true})
 }
 
-func (a AdminServer) v1TaskLogs(c fh.Ctx) error {
+func (a AdminServer) v1TaskLogs(c HTTPContext) error {
 	h, _, ok, err := a.taskParam(c)
 	if !ok {
 		return err
@@ -1536,7 +1536,7 @@ func (a AdminServer) v1TaskLogs(c fh.Ctx) error {
 	}
 	return writeBrokerJSON(c, logs)
 }
-func (a AdminServer) v1TaskSubmit(c fh.Ctx) error {
+func (a AdminServer) v1TaskSubmit(c HTTPContext) error {
 	var req struct {
 		Name        string            `json:"name"`
 		Queue       string            `json:"queue"`
@@ -1551,7 +1551,7 @@ func (a AdminServer) v1TaskSubmit(c fh.Ctx) error {
 	}
 	tenant, err := resolveTenant(c.Context(), req.TenantID)
 	if err != nil {
-		return httpError(c, err.Error(), fh.StatusForbidden)
+		return httpError(c, err.Error(), http.StatusForbidden)
 	}
 	req.TenantID = tenant
 	h, err := a.Broker.Publisher().SubmitTask(c.Context(), req.Name, []byte(req.Payload), WithTaskQueue(req.Queue), WithTaskTenantID(req.TenantID), WithTaskPriority(req.Priority), WithTaskMaxAttempts(req.MaxAttempts), WithTaskMetadata(req.Metadata))
@@ -1561,7 +1561,7 @@ func (a AdminServer) v1TaskSubmit(c fh.Ctx) error {
 	info, _ := h.Info(c.Context())
 	return writeBrokerJSON(c, info)
 }
-func (a AdminServer) v1SagaCreate(c fh.Ctx) error {
+func (a AdminServer) v1SagaCreate(c HTTPContext) error {
 	var def SagaDefinition
 	if decodeJSON(c, &def) != nil {
 		return httpError(c, "invalid json", 400)
@@ -1574,7 +1574,7 @@ func (a AdminServer) v1SagaCreate(c fh.Ctx) error {
 	}
 	inst, err := a.Broker.SagaEngine().CreateSagaChecked(c.Context(), def)
 	if err != nil {
-		return httpError(c, err.Error(), fh.StatusForbidden)
+		return httpError(c, err.Error(), http.StatusForbidden)
 	}
 	if err := a.Broker.SagaEngine().ExecuteSaga(c.Context(), inst.ID); err != nil {
 		return WriteBrokerError(c, err)

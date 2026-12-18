@@ -13,6 +13,7 @@ import (
 	"github.com/oarkflow/fh"
 
 	"github.com/oarkflow/broker"
+	"github.com/oarkflow/broker/examples/internal/fhhttp"
 	"github.com/oarkflow/broker/pkg/client"
 )
 
@@ -36,7 +37,11 @@ func streamHTTPExample(ctx context.Context, dir string) error {
 			return err
 		}
 		defer stopServer()
-		c := client.New(client.Config{BrokerURL: serverURL, Token: "worker-a"})
+		c := client.New(client.Config{
+			BrokerURL:  serverURL,
+			Token:      "worker-a",
+			HTTPClient: broker.NewHTTPClient(broker.HTTPClientConfig{Timeout: 10 * time.Second, ClientFactory: fhhttp.NewClient}),
+		})
 		binaryPayload := []byte{0, 255, 1, 254}
 		encoded, err := json.Marshal(base64.StdEncoding.EncodeToString(binaryPayload))
 		if err != nil {
@@ -79,7 +84,7 @@ func streamHTTPExample(ctx context.Context, dir string) error {
 	})
 }
 
-var exampleHTTPClient = broker.NewHTTPClient(broker.HTTPClientConfig{Timeout: 10 * time.Second})
+var exampleHTTPClient = broker.NewHTTPClient(broker.HTTPClientConfig{Timeout: 10 * time.Second, ClientFactory: fhhttp.NewClient})
 
 func postExampleJSON(ctx context.Context, url, token string, body []byte) (int, error) {
 	resp, err := broker.SendHTTP(ctx, exampleHTTPClient, fh.MethodPOST, url, body, map[string]string{
@@ -90,13 +95,16 @@ func postExampleJSON(ctx context.Context, url, token string, body []byte) (int, 
 		return 0, err
 	}
 	defer resp.Close()
-	_, err = io.Copy(io.Discard, resp.Reader())
-	return resp.StatusCode(), err
+	_, err = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode, err
 }
 
 // serveAdmin serves admin on an ephemeral loopback port and returns its base URL
 // and a stop function.
 func serveAdmin(admin broker.AdminServer) (string, func(), error) {
+	if admin.AppFactory == nil {
+		admin.AppFactory = fhhttp.NewApp
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err

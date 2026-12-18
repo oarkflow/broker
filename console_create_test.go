@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 // The console's create dialogs are the only place these request shapes are
@@ -56,7 +56,7 @@ func TestConsoleCreateQueue(t *testing.T) {
 		"ack_mode":           "manual",
 		"dlq":                "orders.dlq",
 	})
-	if code != fh.StatusOK {
+	if code != http.StatusOK {
 		t.Fatalf("declare queue: %d %s", code, body)
 	}
 
@@ -84,7 +84,7 @@ func TestConsoleCreateQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp2.Body.Close()
-	if resp2.StatusCode != fh.StatusOK {
+	if resp2.StatusCode != http.StatusOK {
 		t.Errorf("declared queue is not usable: %d", resp2.StatusCode)
 	}
 }
@@ -97,7 +97,7 @@ func TestConsoleCreateTopicAndStream(t *testing.T) {
 		"partitions": 2,
 		"retention":  int64(24 * 3600 * 1e9),
 	})
-	if code != fh.StatusOK {
+	if code != http.StatusOK {
 		t.Fatalf("declare topic: %d %s", code, body)
 	}
 
@@ -107,7 +107,7 @@ func TestConsoleCreateTopicAndStream(t *testing.T) {
 		"retention":  int64(7 * 24 * 3600 * 1e9),
 		"compact":    true,
 	})
-	if code != fh.StatusOK {
+	if code != http.StatusOK {
 		t.Fatalf("create stream: %d %s", code, body)
 	}
 
@@ -149,7 +149,7 @@ func TestConsoleCreateConsumer(t *testing.T) {
 		"max_inflight": 8,
 		"ack_mode":     "manual",
 	})
-	if code != fh.StatusOK {
+	if code != http.StatusOK {
 		t.Fatalf("register consumer: %d %s", code, body)
 	}
 	var info ConsumerInfo
@@ -173,7 +173,7 @@ func TestConsoleCreateConsumer(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != fh.StatusOK {
+		if resp.StatusCode != http.StatusOK {
 			t.Errorf("consumer %s: %d", action, resp.StatusCode)
 		}
 	}
@@ -187,7 +187,7 @@ func TestConsoleCreateConsumerWithoutID(t *testing.T) {
 		"group":  "workers",
 		"queues": []string{"default"},
 	})
-	if code != fh.StatusOK {
+	if code != http.StatusOK {
 		t.Fatalf("register: %d %s", code, body)
 	}
 	var info ConsumerInfo
@@ -215,7 +215,7 @@ func TestConsolePublish(t *testing.T) {
 			"payload": map[string]any{"hello": "world"},
 		}
 		code, out := consolePost(t, srv, "/publish", body)
-		if code != fh.StatusOK {
+		if code != http.StatusOK {
 			t.Fatalf("publish to %s: %d %s", dest.key, code, out)
 		}
 		var res struct {
@@ -257,7 +257,7 @@ func TestConsoleCreateRoute(t *testing.T) {
 		"to":      []map[string]string{{"type": "queue", "name": "orders"}, {"type": "queue", "name": "invoices"}},
 		"enabled": true,
 	})
-	if code != fh.StatusOK {
+	if code != http.StatusOK {
 		t.Fatalf("add route: %d %s", code, body)
 	}
 
@@ -290,7 +290,7 @@ func TestConsoleDLQReplay(t *testing.T) {
 	consolePost(t, srv, "/queues", map[string]any{"name": "risky", "max_inflight": 1})
 
 	code, body := consolePost(t, srv, "/dlq/risky.dlq/replay-all", map[string]any{})
-	if code != fh.StatusOK {
+	if code != http.StatusOK {
 		t.Fatalf("replay-all: %d %s", code, body)
 	}
 }

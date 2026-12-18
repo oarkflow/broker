@@ -7,14 +7,14 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 // These benchmarks measure the server's per-message protocol cost in isolation:
 // prebuilt request bodies, an in-memory store, and no network or client. They
 // show what each wire format costs the broker, separate from fsync or load
 // generator effects.
-func protocolBenchServer(b *testing.B) (*fh.App, *Broker) {
+func protocolBenchServer(b *testing.B) (HTTPApp, *Broker) {
 	b.Helper()
 	store := NewMemoryStore()
 	store.SetHistoryLimit(0)
@@ -58,7 +58,7 @@ func benchmarkProtocolPublish(b *testing.B, frame bool, batch int) {
 	b.SetBytes(int64(len(body)))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		req := newTestRequest(fh.MethodPOST, path, bytes.NewReader(body))
+		req := newTestRequest(http.MethodPost, path, bytes.NewReader(body))
 		req.Header.Set("Content-Type", ctype)
 		req.Header.Set("Prefer", "return=minimal")
 		rec := serveTest(b, h, req)
@@ -125,7 +125,7 @@ func benchmarkProtocolConsume(b *testing.B, frame bool, batch int) {
 		refill()
 		b.StartTimer()
 		if frame {
-			rec := do(fh.MethodGET, "/v1/poll/frame?queue=q&consumer_id=c&consumer_group=g&limit="+strconv.Itoa(batch), "", nil)
+			rec := do(http.MethodGet, "/v1/poll/frame?queue=q&consumer_id=c&consumer_group=g&limit="+strconv.Itoa(batch), "", nil)
 			msgs, err := DecodeMessageFrameBatch(rec.Body.Bytes(), br.FrameCodec(), batch)
 			if err != nil || len(msgs) != batch {
 				b.Fatalf("poll: n=%d err=%v code=%d", len(msgs), err, rec.Code)
@@ -134,12 +134,12 @@ func benchmarkProtocolConsume(b *testing.B, frame bool, batch int) {
 			for j := range msgs {
 				acks[j] = AckRequest{MessageID: msgs[j].ID, Queue: "q", LeaseToken: msgs[j].LeaseToken, ConsumerID: "c"}
 			}
-			if rec := do(fh.MethodPOST, "/v1/ack/frame", "application/vnd.pool.broker.acks", EncodeAckFrameBatch(nil, acks)); rec.Code >= 300 {
+			if rec := do(http.MethodPost, "/v1/ack/frame", "application/vnd.pool.broker.acks", EncodeAckFrameBatch(nil, acks)); rec.Code >= 300 {
 				b.Fatalf("ack: %d %s", rec.Code, rec.Body.String())
 			}
 		} else {
 			body, _ := json.Marshal(map[string]any{"consumer_id": "c", "consumer_group": "g", "limit": batch})
-			rec := do(fh.MethodPOST, "/queues/q/pull", "application/json", body)
+			rec := do(http.MethodPost, "/queues/q/pull", "application/json", body)
 			var msgs []struct {
 				ID         string `json:"id"`
 				LeaseToken string `json:"lease_token"`
@@ -152,7 +152,7 @@ func benchmarkProtocolConsume(b *testing.B, frame bool, batch int) {
 				acks[j] = map[string]any{"message_id": m.ID, "queue": "q", "lease_token": m.LeaseToken, "consumer_id": "c"}
 			}
 			ackBody, _ := json.Marshal(acks)
-			if rec := do(fh.MethodPOST, "/ack/batch", "application/json", ackBody); rec.Code >= 300 {
+			if rec := do(http.MethodPost, "/ack/batch", "application/json", ackBody); rec.Code >= 300 {
 				b.Fatalf("ack: %d %s", rec.Code, rec.Body.String())
 			}
 		}

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 // Test HTTP toolkit built on fh: servers are fh applications on loopback
@@ -79,7 +79,7 @@ type testResponse struct {
 }
 
 // testClient sends test requests through an fh client.
-type testClient struct{ c *fh.Client }
+type testClient struct{ c HTTPClient }
 
 func newTestClient(timeout time.Duration) *testClient {
 	return &testClient{c: NewHTTPClient(HTTPClientConfig{Timeout: timeout})}
@@ -96,18 +96,18 @@ func (c *testClient) Do(req *testRequest) (*testResponse, error) {
 		}
 	}
 	body := req.Body
-	if body == nil && req.Method != fh.MethodGET && req.Method != fh.MethodHEAD {
+	if body == nil && req.Method != http.MethodGet && req.Method != http.MethodHead {
 		body = []byte{}
 	}
 	resp, err := SendHTTP(context.Background(), c.c, req.Method, req.URL.String(), body, headers)
 	if err != nil {
 		return nil, err
 	}
-	return &testResponse{StatusCode: resp.StatusCode(), Status: resp.Raw.Status, ContentLength: resp.Raw.ContentLength, Header: testHeader(resp.Header()), Body: resp.Reader()}, nil
+	return &testResponse{StatusCode: resp.StatusCode, Status: resp.Status, ContentLength: resp.ContentLength, Header: testHeader(resp.Headers), Body: resp.Body}, nil
 }
 
 func (c *testClient) Get(target string) (*testResponse, error) {
-	req, err := newHTTPRequest(fh.MethodGET, target, nil)
+	req, err := newHTTPRequest(http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +115,7 @@ func (c *testClient) Get(target string) (*testResponse, error) {
 }
 
 func (c *testClient) Post(target, contentType string, body io.Reader) (*testResponse, error) {
-	req, err := newHTTPRequest(fh.MethodPOST, target, body)
+	req, err := newHTTPRequest(http.MethodPost, target, body)
 	if err != nil {
 		return nil, err
 	}
@@ -128,17 +128,17 @@ func (c *testClient) Post(target, contentType string, body io.Reader) (*testResp
 // testServer is a running fh application on an ephemeral loopback port.
 type testServer struct {
 	URL string
-	app *fh.App
+	app HTTPApp
 }
 
-func newTestServer(t testing.TB, app *fh.App) *testServer {
+func newTestServer(t testing.TB, app HTTPApp) *testServer {
 	t.Helper()
 	s := startTestApp(t, app)
 	t.Cleanup(s.Close)
 	return s
 }
 
-func startTestApp(t testing.TB, app *fh.App) *testServer {
+func startTestApp(t testing.TB, app HTTPApp) *testServer {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -150,13 +150,13 @@ func startTestApp(t testing.TB, app *fh.App) *testServer {
 
 func (s *testServer) Client() *testClient { return testHTTP }
 
-func (s *testServer) Close() { _ = s.app.ShutdownWithTimeout(2 * time.Second) }
+func (s *testServer) Close() { ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second); defer cancel(); _ = s.app.Shutdown(ctx) }
 
 // newCatchAllServer serves every request with h, for fake upstream receivers
 // (webhooks, OTLP collectors) that outbound clients talk to.
-func newCatchAllServer(t testing.TB, h fh.HandlerFunc) *testServer {
+func newCatchAllServer(t testing.TB, h HTTPHandler) *testServer {
 	t.Helper()
-	return newTestServer(t, fh.New(fh.WithStartupBannerDisabled(true), fh.WithNotFoundHandler(fh.NotFoundHandler(h))))
+	return newTestServer(t, NewHTTPApp(HTTPServerOptions{NotFoundHandler: func(c HTTPContext) error { return h(c) }}))
 }
 
 // testRecorder captures one exchange with an fh application.
@@ -170,13 +170,13 @@ func (r *testRecorder) Header() testHeader { return r.HeaderMap }
 
 var (
 	servedAppsMu sync.Mutex
-	servedApps   = map[*fh.App]*testServer{}
+	servedApps   = map[HTTPApp]*testServer{}
 )
 
 // serveTest sends req to app and records the response. Each app is served
 // once on a loopback listener for the rest of the process: an fh App cannot be
 // served again after shutdown, and subtests often share one app.
-func serveTest(t testing.TB, app *fh.App, req *testRequest) *testRecorder {
+func serveTest(t testing.TB, app HTTPApp, req *testRequest) *testRecorder {
 	t.Helper()
 	servedAppsMu.Lock()
 	srv, ok := servedApps[app]

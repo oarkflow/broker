@@ -23,7 +23,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/oarkflow/broker/cluster"
-	"github.com/oarkflow/fh"
 )
 
 var (
@@ -313,7 +312,7 @@ type DistributedBroker struct {
 	startTime                  time.Time
 	txRecoveryCancel           context.CancelFunc
 	txRecoveryDone             chan struct{}
-	partitionForwardClient     *fh.Client
+	partitionForwardClient     HTTPClient
 	localPlacementSignalsMu    sync.Mutex
 	localPlacementSignalsCache *localPlacementSignalsCacheEntry
 }

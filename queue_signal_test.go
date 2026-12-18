@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 // A waiting consumer used to learn about newly available work only on its next
@@ -95,7 +95,7 @@ func TestLongPollIsWokenOnPublish(t *testing.T) {
 	}
 	done := make(chan pollResult, 1)
 	go func() {
-		req := newTestRequest(fh.MethodPOST, "/v1/poll", bytes.NewReader(body))
+		req := newTestRequest(http.MethodPost, "/v1/poll", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer secret")
 		done <- pollResult{rec: serveTest(t, app, req)}
@@ -115,7 +115,7 @@ func TestLongPollIsWokenOnPublish(t *testing.T) {
 	}
 	elapsed := time.Since(wokenAt)
 
-	if rec.Code != fh.StatusOK {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
 	var msgs []Message

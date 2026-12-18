@@ -14,6 +14,7 @@ import (
 	"github.com/oarkflow/broker/contrib/sqlitestore"
 	"github.com/oarkflow/broker/examples/internal/exconfig"
 	"github.com/oarkflow/broker/examples/internal/exobserve"
+	"github.com/oarkflow/broker/examples/internal/fhhttp"
 	"github.com/oarkflow/broker/pkg/logger"
 	"github.com/oarkflow/zlog"
 )
@@ -118,6 +119,7 @@ func main() {
 		ACL:          broker.NewACL(tokens...),
 		InsecureDev:  bc.Bool("insecure_dev", false),
 		MaxBodyBytes: exconfig.ParseBytes(bc.String("max_body", "1MB"), 1<<20),
+		AppFactory:   fhhttp.NewApp,
 	}
 	addr := bc.String("addr", ":8090")
 	srv := admin.App()

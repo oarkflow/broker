@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 func makeQueueEntries(queue string, count int, key string) []AppendEntry {
@@ -177,7 +177,7 @@ func TestNativeFrameBatchPublishPollAndAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, _ := newHTTPRequest(fh.MethodPOST, server.URL+"/v1/publish/frame/batch", bytes.NewReader(body))
+	req, _ := newHTTPRequest(http.MethodPost, server.URL+"/v1/publish/frame/batch", bytes.NewReader(body))
 	req.Header.Set("Prefer", "return=minimal")
 	resp, err := testHTTP.Do(req)
 	if err != nil {
@@ -185,7 +185,7 @@ func TestNativeFrameBatchPublishPollAndAck(t *testing.T) {
 	}
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != fh.StatusNoContent {
+	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("publish status %d", resp.StatusCode)
 	}
 
@@ -196,7 +196,7 @@ func TestNativeFrameBatchPublishPollAndAck(t *testing.T) {
 	}
 	frameBody, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != fh.StatusOK {
+	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("poll status %d", resp.StatusCode)
 	}
 	leased, err := DecodeMessageFrameBatch(frameBody, b.FrameCodec(), 64)
@@ -210,7 +210,7 @@ func TestNativeFrameBatchPublishPollAndAck(t *testing.T) {
 	for i := range leased {
 		acks[i] = AckRequest{MessageID: leased[i].ID, Queue: "q", LeaseToken: leased[i].LeaseToken, ConsumerID: "c"}
 	}
-	ackReq, _ := newHTTPRequest(fh.MethodPOST, server.URL+"/v1/ack/frame", bytes.NewReader(EncodeAckFrameBatch(nil, acks)))
+	ackReq, _ := newHTTPRequest(http.MethodPost, server.URL+"/v1/ack/frame", bytes.NewReader(EncodeAckFrameBatch(nil, acks)))
 	ackReq.Header.Set("Prefer", "return=minimal")
 	ackResp, err := testHTTP.Do(ackReq)
 	if err != nil {
@@ -218,7 +218,7 @@ func TestNativeFrameBatchPublishPollAndAck(t *testing.T) {
 	}
 	io.Copy(io.Discard, ackResp.Body)
 	ackResp.Body.Close()
-	if ackResp.StatusCode != fh.StatusNoContent {
+	if ackResp.StatusCode != http.StatusNoContent {
 		t.Fatalf("ack status %d", ackResp.StatusCode)
 	}
 	stats, err := store.Stats(ctx)

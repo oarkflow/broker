@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-
-	"github.com/oarkflow/fh"
 )
 
 // StreamTransactionHTTPPayload is the request body for
@@ -19,7 +17,7 @@ type StreamTransactionHTTPPayload struct {
 	Messages       []PublishHTTPPayload `json:"messages,omitempty"`
 }
 
-func (a AdminServer) streamTransaction(c fh.Ctx) error {
+func (a AdminServer) streamTransaction(c HTTPContext) error {
 	stream, ok, err := streamParam(c)
 	if !ok {
 		return err

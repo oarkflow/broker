@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/oarkflow/broker"
-	"github.com/oarkflow/fh"
 )
 
 // The request-path benchmarks measure the client's own per-call cost: the
@@ -27,25 +26,25 @@ func newCannedServer(b *testing.B) (string, broker.FrameCodec) {
 		b.Fatal(err)
 	}
 	publishResult, _ := json.Marshal(broker.PublishResult{MessageID: "m-1", Confirmed: broker.ConfirmPersisted})
-	app := fh.New(fh.WithStartupBannerDisabled(true), fh.WithLogger(fh.NewNoopLogger()))
-	app.Post("/v1/poll", func(c fh.Ctx) error {
-		c.Set("Content-Type", "application/json")
+	app := broker.NewHTTPApp(broker.HTTPServerOptions{})
+	app.Post("/v1/poll", func(c broker.HTTPContext) error {
+		c.SetHeader("Content-Type", "application/json")
 		return c.Send(pollJSON)
 	})
-	app.Post("/v1/poll/frame", func(c fh.Ctx) error {
-		c.Set("Content-Type", "application/vnd.pool.broker.frames")
+	app.Post("/v1/poll/frame", func(c broker.HTTPContext) error {
+		c.SetHeader("Content-Type", "application/vnd.pool.broker.frames")
 		return c.Send(pollFrames)
 	})
-	app.Post("/v1/messages/:id/ack", func(c fh.Ctx) error {
-		c.Set("Content-Type", "application/json")
+	app.Post("/v1/messages/:id/ack", func(c broker.HTTPContext) error {
+		c.SetHeader("Content-Type", "application/json")
 		return c.SendString("{\"ok\":true}\n")
 	})
-	app.Post("/v1/publish", func(c fh.Ctx) error {
-		c.Set("Content-Type", "application/json")
+	app.Post("/v1/publish", func(c broker.HTTPContext) error {
+		c.SetHeader("Content-Type", "application/json")
 		return c.Send(publishResult)
 	})
-	app.Post("/v1/publish/frame", func(c fh.Ctx) error {
-		c.Set("Content-Type", "application/json")
+	app.Post("/v1/publish/frame", func(c broker.HTTPContext) error {
+		c.SetHeader("Content-Type", "application/json")
 		return c.Send(publishResult)
 	})
 	srv := newTestServer(b, app)

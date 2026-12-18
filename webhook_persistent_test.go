@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 func TestPersistentWebhookRetryAndCircuitBreaker(t *testing.T) {
@@ -14,12 +14,12 @@ func TestPersistentWebhookRetryAndCircuitBreaker(t *testing.T) {
 	var shouldFail atomic.Bool
 	shouldFail.Store(true)
 
-	srv := newCatchAllServer(t, func(c fh.Ctx) error {
+	srv := newCatchAllServer(t, func(c HTTPContext) error {
 		requestCount.Add(1)
 		if shouldFail.Load() {
-			return c.SendStatus(fh.StatusInternalServerError)
+			return c.SendStatus(http.StatusInternalServerError)
 		}
-		return c.SendStatus(fh.StatusOK)
+		return c.SendStatus(http.StatusOK)
 	})
 	defer srv.Close()
 
@@ -83,9 +83,9 @@ func TestPersistentWebhookRetryAndCircuitBreaker(t *testing.T) {
 func TestPersistentWebhookReTrigger(t *testing.T) {
 	var delivered atomic.Int32
 
-	srv := newCatchAllServer(t, func(c fh.Ctx) error {
+	srv := newCatchAllServer(t, func(c HTTPContext) error {
 		delivered.Add(1)
-		return c.SendStatus(fh.StatusOK)
+		return c.SendStatus(http.StatusOK)
 	})
 	defer srv.Close()
 

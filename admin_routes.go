@@ -5,11 +5,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"log"
+	"net/http"
 	"os"
 	"time"
 
 	"github.com/oarkflow/broker/console"
-	"github.com/oarkflow/fh"
 )
 
 // App builds the admin, data-plane and console HTTP application.
@@ -17,7 +17,7 @@ import (
 // Every route is registered with an explicit method and the permission it
 // requires, so authorization is decided by the matched route rather than by
 // re-parsing the request path.
-func (a AdminServer) App() *fh.App {
+func (a AdminServer) App() HTTPApp {
 	app := NewHTTPApp(HTTPServerOptions{
 		ReadTimeout:       a.ReadTimeout,
 		ReadHeaderTimeout: a.ReadHeaderTimeout,
@@ -25,18 +25,21 @@ func (a AdminServer) App() *fh.App {
 		IdleTimeout:       a.IdleTimeout,
 		// The transport ceiling sits above the per-request limit so oversized
 		// bodies are rejected by bodyLimit with the broker error envelope.
-		MaxBodyBytes: a.maxBodyBytes() + 1<<20,
-	}, fh.WithNotFoundHandler(plainNotFound), fh.WithMethodNotAllowedHandler(plainMethodNotAllowed))
+		MaxBodyBytes:            a.maxBodyBytes() + 1<<20,
+		AppFactory:              a.AppFactory,
+		NotFoundHandler:         plainNotFound,
+		MethodNotAllowedHandler: plainMethodNotAllowed,
+	})
 	app.Use(a.responseHeaders, a.bodyLimit)
 
 	// Unauthenticated probes and the console pointer.
 	app.Get("/healthz", a.health)
 	app.Get("/readyz", a.ready)
-	app.Get("/", func(c fh.Ctx) error {
+	app.Get("/", func(c HTTPContext) error {
 		// A static pointer, not broker state: an unauthenticated visitor is sent
 		// to the console sign-in gate rather than to a 401.
-		c.Set("Location", "/console/")
-		return c.SendStatus(fh.StatusFound)
+		c.SetHeader("Location", "/console/")
+		return c.SendStatus(http.StatusFound)
 	})
 
 	r := adminRouter{a: a, app: app}
@@ -58,7 +61,7 @@ func (a AdminServer) App() *fh.App {
 // adminRouter registers routes guarded by a per-route permission.
 type adminRouter struct {
 	a      AdminServer
-	app    *fh.App
+	app    HTTPApp
 	prefix string
 }
 
@@ -66,29 +69,29 @@ func (r adminRouter) group(prefix string) adminRouter {
 	return adminRouter{a: r.a, app: r.app, prefix: r.prefix + prefix}
 }
 
-func (r adminRouter) handle(method, path, permission string, h fh.HandlerFunc) {
+func (r adminRouter) handle(method, path, permission string, h HTTPHandler) {
 	r.app.Add(method, r.prefix+path, r.a.authorize(permission), h)
 }
 
-func (r adminRouter) get(path, permission string, h fh.HandlerFunc) {
-	r.handle(fh.MethodGET, path, permission, h)
+func (r adminRouter) get(path, permission string, h HTTPHandler) {
+	r.handle(http.MethodGet, path, permission, h)
 }
 
-func (r adminRouter) post(path, permission string, h fh.HandlerFunc) {
-	r.handle(fh.MethodPOST, path, permission, h)
+func (r adminRouter) post(path, permission string, h HTTPHandler) {
+	r.handle(http.MethodPost, path, permission, h)
 }
 
-func (r adminRouter) put(path, permission string, h fh.HandlerFunc) {
-	r.handle(fh.MethodPUT, path, permission, h)
+func (r adminRouter) put(path, permission string, h HTTPHandler) {
+	r.handle(http.MethodPut, path, permission, h)
 }
 
-func (r adminRouter) delete(path, permission string, h fh.HandlerFunc) {
-	r.handle(fh.MethodDELETE, path, permission, h)
+func (r adminRouter) delete(path, permission string, h HTTPHandler) {
+	r.handle(http.MethodDelete, path, permission, h)
 }
 
 // getPost registers the same handler for GET and POST, each with its own
 // permission.
-func (r adminRouter) getPost(path, getPermission, postPermission string, h fh.HandlerFunc) {
+func (r adminRouter) getPost(path, getPermission, postPermission string, h HTTPHandler) {
 	r.get(path, getPermission, h)
 	r.post(path, postPermission, h)
 }
@@ -245,30 +248,30 @@ func (a AdminServer) maxBodyBytes() int64 {
 
 // responseHeaders applies security and CORS headers to every response and
 // answers CORS preflight requests for any path.
-func (a AdminServer) responseHeaders(c fh.Ctx) error {
-	c.Set("X-Content-Type-Options", "nosniff")
-	c.Set("Cache-Control", "no-store")
-	c.Set("X-Frame-Options", "DENY")
-	c.Set("X-XSS-Protection", "1; mode=block")
-	origin := c.Get("Origin")
+func (a AdminServer) responseHeaders(c HTTPContext) error {
+	c.SetHeader("X-Content-Type-Options", "nosniff")
+	c.SetHeader("Cache-Control", "no-store")
+	c.SetHeader("X-Frame-Options", "DENY")
+	c.SetHeader("X-XSS-Protection", "1; mode=block")
+	origin := c.Header("Origin")
 	if origin == "" {
 		origin = "*"
 	}
 	if a.isAllowedOrigin(origin) {
-		c.Set("Access-Control-Allow-Origin", origin)
+		c.SetHeader("Access-Control-Allow-Origin", origin)
 	}
-	c.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-	c.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-	c.Set("Access-Control-Max-Age", "86400")
-	if c.Method() == fh.MethodOPTIONS {
-		return c.SendStatus(fh.StatusNoContent)
+	c.SetHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+	c.SetHeader("Access-Control-Allow-Headers", "Content-Type, Authorization")
+	c.SetHeader("Access-Control-Max-Age", "86400")
+	if c.Method() == http.MethodOptions {
+		return c.SendStatus(http.StatusNoContent)
 	}
 	return c.Next()
 }
 
 // bodyLimit bounds every request body to MaxBodyBytes.
-func (a AdminServer) bodyLimit(c fh.Ctx) error {
-	if err := fh.LimitRequestBody(c, a.maxBodyBytes()); err != nil {
+func (a AdminServer) bodyLimit(c HTTPContext) error {
+	if err := c.LimitBody(a.maxBodyBytes()); err != nil {
 		return WriteBrokerError(c, errf(ErrMessageTooLarge, "request body too large"))
 	}
 	return c.Next()
@@ -276,33 +279,33 @@ func (a AdminServer) bodyLimit(c fh.Ctx) error {
 
 // authorize authenticates the caller, enforces permission and the principal's
 // admission limits, and audits mutations.
-func (a AdminServer) authorize(permission string) fh.HandlerFunc {
-	return func(c fh.Ctx) error {
+func (a AdminServer) authorize(permission string) HTTPHandler {
+	return func(c HTTPContext) error {
 		audit := a.Audit
 		if audit == nil && a.Broker != nil {
 			audit = NotificationAuditLogger{Bus: a.Broker.Notifications()}
 		}
 		event := func(principal string, allowed bool, status int, reason string) AdminAuditEvent {
-			return AdminAuditEvent{Time: time.Now(), Principal: principal, RemoteAddr: c.IP(), Method: c.Method(), Path: c.Path(), Action: permission, Allowed: allowed, Status: status, Reason: reason}
+			return AdminAuditEvent{Time: time.Now(), Principal: principal, RemoteAddr: c.RemoteIP(), Method: c.Method(), Path: c.Path(), Action: permission, Allowed: allowed, Status: status, Reason: reason}
 		}
 		principal, ok := a.authenticate(c)
 		if !ok {
 			if audit != nil {
-				audit.LogAdmin(c.Context(), event("anonymous", false, fh.StatusUnauthorized, "missing or invalid bearer token"))
+				audit.LogAdmin(c.Context(), event("anonymous", false, http.StatusUnauthorized, "missing or invalid bearer token"))
 			}
 			return WriteBrokerError(c, ErrUnauthenticated)
 		}
 		acl := a.effectiveACL()
 		if !acl.Authorize(principal, permission) {
 			if audit != nil {
-				audit.LogAdmin(c.Context(), event(principal.Name, false, fh.StatusForbidden, "permission denied"))
+				audit.LogAdmin(c.Context(), event(principal.Name, false, http.StatusForbidden, "permission denied"))
 			}
-			return httpError(c, "forbidden", fh.StatusForbidden)
+			return httpError(c, "forbidden", http.StatusForbidden)
 		}
 		release, err := acl.Admit(principal)
 		if err != nil {
-			c.Set("Retry-After", "1")
-			return httpError(c, err.Error(), fh.StatusTooManyRequests)
+			c.SetHeader("Retry-After", "1")
+			return httpError(c, err.Error(), http.StatusTooManyRequests)
 		}
 		defer release()
 		c.SetContext(context.WithValue(c.Context(), adminPrincipalKey{}, principal))
@@ -310,7 +313,7 @@ func (a AdminServer) authorize(permission string) fh.HandlerFunc {
 		if audit != nil && isMutation(c.Method()) {
 			status := c.StatusCode()
 			if status == 0 {
-				status = fh.StatusOK
+				status = http.StatusOK
 			}
 			audit.LogAdmin(c.Context(), event(principal.Name, status < 400, status, ""))
 		}
@@ -318,7 +321,7 @@ func (a AdminServer) authorize(permission string) fh.HandlerFunc {
 	}
 }
 
-func (a AdminServer) authenticate(c fh.Ctx) (AdminPrincipal, bool) {
+func (a AdminServer) authenticate(c HTTPContext) (AdminPrincipal, bool) {
 	if a.InsecureDev {
 		warnInsecureDevOnce()
 		return AdminPrincipal{Name: "insecure-dev", Permissions: []string{PermissionAdminAll}}, true
@@ -363,7 +366,7 @@ func (a AdminServer) TLSConfig() (*tls.Config, error) {
 
 // ListenAndServe starts the admin application on addr in the background and
 // returns it so the caller can shut it down.
-func (a AdminServer) ListenAndServe(addr string) *fh.App {
+func (a AdminServer) ListenAndServe(addr string) HTTPApp {
 	app := a.App()
 	go func() {
 		tlsConfig, err := a.TLSConfig()
@@ -379,7 +382,7 @@ func (a AdminServer) ListenAndServe(addr string) *fh.App {
 }
 
 // GracefulShutdown drains in-flight requests within drainTimeout.
-func (a AdminServer) GracefulShutdown(ctx context.Context, app *fh.App, drainTimeout time.Duration) error {
+func (a AdminServer) GracefulShutdown(ctx context.Context, app HTTPApp, drainTimeout time.Duration) error {
 	if drainTimeout <= 0 {
 		drainTimeout = 15 * time.Second
 	}
@@ -388,6 +391,6 @@ func (a AdminServer) GracefulShutdown(ctx context.Context, app *fh.App, drainTim
 	return ShutdownHTTPApp(drainCtx, app)
 }
 
-func (a AdminServer) Shutdown(ctx context.Context, app *fh.App) error {
+func (a AdminServer) Shutdown(ctx context.Context, app HTTPApp) error {
 	return ShutdownHTTPApp(ctx, app)
 }

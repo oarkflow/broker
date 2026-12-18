@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 type Severity string
@@ -221,7 +221,7 @@ func (b *NotificationBus) Close() {
 type WebhookCallback struct {
 	URL         string
 	Token       string
-	Client      *fh.Client
+	Client      HTTPClient
 	Timeout     time.Duration
 	MaxAttempts int
 	RetryDelay  time.Duration
@@ -267,7 +267,7 @@ func (w WebhookCallback) HandleNotification(ctx context.Context, n Notification)
 				return ctx.Err()
 			}
 		}
-		resp, err := SendHTTP(ctx, c, fh.MethodPOST, w.URL, body, headers)
+		resp, err := SendHTTP(ctx, c, http.MethodPost, w.URL, body, headers)
 		if err != nil {
 			last = err
 			continue
@@ -276,19 +276,19 @@ func (w WebhookCallback) HandleNotification(ctx context.Context, n Notification)
 		if resp.IsSuccess() {
 			return nil
 		}
-		last = errf(ErrCallbackFailed, "webhook returned status %d", resp.StatusCode())
+		last = errf(ErrCallbackFailed, "webhook returned status %d", resp.StatusCode)
 	}
 	return last
 }
 
 var (
 	webhookClientOnce sync.Once
-	webhookClient     *fh.Client
+	webhookClient     HTTPClient
 )
 
 // defaultWebhookClient is the shared client for webhooks without their own.
 // Requests are bounded by the caller's context (WebhookCallback.Timeout).
-func defaultWebhookClient() *fh.Client {
+func defaultWebhookClient() HTTPClient {
 	webhookClientOnce.Do(func() { webhookClient = NewHTTPClient(HTTPClientConfig{Timeout: -1}) })
 	return webhookClient
 }

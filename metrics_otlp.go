@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 // OTLPConfig configures the OpenTelemetry Protocol exporter.
@@ -22,7 +22,7 @@ type OTLPConfig struct {
 	ServiceName        string            `json:"service_name"`
 	ResourceAttributes map[string]string `json:"resource_attributes"`
 	Headers            map[string]string `json:"headers"`
-	Client             *fh.Client        `json:"-"`
+	Client             HTTPClient        `json:"-"`
 }
 
 // OTLPOption configures an OTLPConfig.
@@ -60,7 +60,7 @@ func WithOTLPHeaders(headers map[string]string) OTLPOption {
 }
 
 // WithOTLPHTTPClient sets a custom HTTP client.
-func WithOTLPHTTPClient(client *fh.Client) OTLPOption {
+func WithOTLPHTTPClient(client HTTPClient) OTLPOption {
 	return func(c *OTLPConfig) {
 		c.Client = client
 	}
@@ -166,7 +166,7 @@ func (e *OTLPExporter) Export(ctx context.Context) error {
 		headers[k] = v
 	}
 
-	resp, err := SendHTTP(ctx, e.cfg.Client, fh.MethodPOST, e.cfg.Endpoint, data, headers)
+	resp, err := SendHTTP(ctx, e.cfg.Client, http.MethodPost, e.cfg.Endpoint, data, headers)
 	if err != nil {
 		return fmt.Errorf("post otlp metrics: %w", err)
 	}
@@ -176,8 +176,8 @@ func (e *OTLPExporter) Export(ctx context.Context) error {
 		return nil
 	}
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Reader(), 1024))
-	return fmt.Errorf("otlp endpoint returned status %d: %s", resp.StatusCode(), string(body))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	return fmt.Errorf("otlp endpoint returned status %d: %s", resp.StatusCode, string(body))
 }
 
 // OTLP JSON data structures according to OpenTelemetry Protocol specification.

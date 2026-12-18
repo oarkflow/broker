@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/oarkflow/broker/cluster"
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 const internalPartitionQueueListPath = "/cluster/internal/partition-queue-list"
@@ -322,20 +322,20 @@ func (db *DistributedBroker) queueControlFromLeader(ctx context.Context, queue s
 	if err != nil {
 		return 0, err
 	}
-	response, err := SendHTTP(ctx, db.partitionForwardClient, fh.MethodPOST, strings.TrimRight(route.LeaderClientAddress, "/")+internalPartitionQueueControlPath, requestBody, jsonRequestHeaders)
+	response, err := SendHTTP(ctx, db.partitionForwardClient, http.MethodPost, strings.TrimRight(route.LeaderClientAddress, "/")+internalPartitionQueueControlPath, requestBody, jsonRequestHeaders)
 	if err != nil {
 		return 0, fmt.Errorf("forward queue control to partition leader: %w", err)
 	}
 	defer response.Close()
-	if response.StatusCode() != fh.StatusOK {
-		body, readErr := io.ReadAll(io.LimitReader(response.Reader(), 4096))
+	if response.StatusCode != http.StatusOK {
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, 4096))
 		if readErr != nil {
-			return 0, fmt.Errorf("partition leader returned %s (read error: %v)", response.Raw.Status, readErr)
+			return 0, fmt.Errorf("partition leader returned %s (read error: %v)", response.Status, readErr)
 		}
-		return 0, fmt.Errorf("partition leader returned %s: %s", response.Raw.Status, strings.TrimSpace(string(body)))
+		return 0, fmt.Errorf("partition leader returned %s: %s", response.Status, strings.TrimSpace(string(body)))
 	}
 	var result partitionQueueControlResponse
-	if err := decodeStrictBoundedJSON(response.Reader(), 1<<20, &result); err != nil {
+	if err := decodeStrictBoundedJSON(response.Body, 1<<20, &result); err != nil {
 		return 0, fmt.Errorf("decode partition queue control result: %w", err)
 	}
 	if result.Partition != partition || (action != "purge" && result.Purged != 0) {
@@ -376,20 +376,20 @@ func (db *DistributedBroker) listQueuePartitionFromLeader(ctx context.Context, q
 	if err != nil {
 		return nil, err
 	}
-	response, err := SendHTTP(ctx, db.partitionForwardClient, fh.MethodPOST, strings.TrimRight(route.LeaderClientAddress, "/")+internalPartitionQueueListPath, payload, jsonRequestHeaders)
+	response, err := SendHTTP(ctx, db.partitionForwardClient, http.MethodPost, strings.TrimRight(route.LeaderClientAddress, "/")+internalPartitionQueueListPath, payload, jsonRequestHeaders)
 	if err != nil {
 		return nil, fmt.Errorf("forward queue listing to partition leader: %w", err)
 	}
 	defer response.Close()
-	if response.StatusCode() != fh.StatusOK {
-		body, readErr := io.ReadAll(io.LimitReader(response.Reader(), 4096))
+	if response.StatusCode != http.StatusOK {
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, 4096))
 		if readErr != nil {
-			return nil, fmt.Errorf("partition leader returned %s (read error: %v)", response.Raw.Status, readErr)
+			return nil, fmt.Errorf("partition leader returned %s (read error: %v)", response.Status, readErr)
 		}
-		return nil, fmt.Errorf("partition leader returned %s: %s", response.Raw.Status, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("partition leader returned %s: %s", response.Status, strings.TrimSpace(string(body)))
 	}
 	var result partitionQueueListResponse
-	if err := decodeStrictBoundedJSON(response.Reader(), maxAssignedQueuePartitionResponseBytes, &result); err != nil {
+	if err := decodeStrictBoundedJSON(response.Body, maxAssignedQueuePartitionResponseBytes, &result); err != nil {
 		return nil, fmt.Errorf("decode partition queue listing: %w", err)
 	}
 	return validatePartitionQueueMessages(result.Messages, queue, partition, limit)
@@ -407,7 +407,7 @@ func validatePartitionQueueMessages(messages []Message, queue string, partition,
 	return messages, nil
 }
 
-func (a AdminServer) internalPartitionQueueList(c fh.Ctx) error {
+func (a AdminServer) internalPartitionQueueList(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "internal partition queue listing") {
 		return nil
 	}
@@ -438,11 +438,11 @@ func (a AdminServer) internalPartitionQueueList(c fh.Ctx) error {
 	if len(encoded) > maxAssignedQueuePartitionResponseBytes {
 		return WriteBrokerError(c, ErrMessageTooLarge)
 	}
-	c.Set("Content-Type", "application/json")
+	c.SetHeader("Content-Type", "application/json")
 	return c.Send(encoded)
 }
 
-func (a AdminServer) internalPartitionQueueControl(c fh.Ctx) error {
+func (a AdminServer) internalPartitionQueueControl(c HTTPContext) error {
 	if rejectScopedControlPlane(c, "internal partition queue control") {
 		return nil
 	}

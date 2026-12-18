@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 // This is a differential harness: it runs the same logical operation through the
@@ -109,10 +109,10 @@ func publishRemote(t *testing.T, a AdminServer, body map[string]any) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := newTestRequest(fh.MethodPOST, "/v1/publish", bytes.NewReader(raw))
+	req := newTestRequest(http.MethodPost, "/v1/publish", bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	rec := serveTest(t, a.App(), req)
-	if rec.Code != fh.StatusOK {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("remote publish: status %d body %s", rec.Code, rec.Body.String())
 	}
 	var res PublishResult
@@ -447,10 +447,10 @@ func TestPollFrameHonoursConsumerState(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				req := newTestRequest(fh.MethodPOST, endpoint, bytes.NewReader(body))
+				req := newTestRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 				req.Header.Set("Content-Type", "application/json")
 				rec := serveTest(t, admin.App(), req)
-				if rec.Code != fh.StatusOK {
+				if rec.Code != http.StatusOK {
 					t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 				}
 

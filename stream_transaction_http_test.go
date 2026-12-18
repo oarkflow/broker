@@ -7,7 +7,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 func TestStreamTransactionHTTPPermissionsAndConflict(t *testing.T) {
@@ -24,10 +24,10 @@ func TestStreamTransactionHTTPPermissionsAndConflict(t *testing.T) {
 	body := []byte(`{"consumer_group":"workers","expected_offset":0,"offset":1,"messages":[{"topic":"processed","queue":"jobs","payload":{"ok":true}}]}`)
 	for _, path := range []string{"/streams/input/transactions", "/v1/streams/input/transactions", "/streams/input/transactions/", "/v1/streams/input/transactions/"} {
 		for _, token := range []string{"commit", "publish", "no-commit"} {
-			r := newTestRequest(fh.MethodPOST, path, bytes.NewReader(body))
+			r := newTestRequest(http.MethodPost, path, bytes.NewReader(body))
 			r.Header.Set("Authorization", "Bearer "+token)
 			w := serveTest(t, handler, r)
-			if w.Code != fh.StatusForbidden {
+			if w.Code != http.StatusForbidden {
 				t.Fatalf("%s token=%s: status=%d, body=%s", path, token, w.Code, w.Body.String())
 			}
 		}
@@ -37,21 +37,21 @@ func TestStreamTransactionHTTPPermissionsAndConflict(t *testing.T) {
 		`{"consumer_group":"workers","expected_offset":0,"offset":1,"unexpected":true}`,
 		`{"consumer_group":"workers","expected_offset":0,"offset":1} {}`,
 	} {
-		r := newTestRequest(fh.MethodPOST, "/v1/streams/input/transactions", bytes.NewBufferString(malformed))
+		r := newTestRequest(http.MethodPost, "/v1/streams/input/transactions", bytes.NewBufferString(malformed))
 		r.Header.Set("Authorization", "Bearer both")
 		w := serveTest(t, handler, r)
-		if w.Code != fh.StatusBadRequest {
+		if w.Code != http.StatusBadRequest {
 			t.Fatalf("malformed body status=%d, body=%s", w.Code, w.Body.String())
 		}
 	}
 	post := func() *testRecorder {
-		r := newTestRequest(fh.MethodPOST, "/v1/streams/input/transactions", bytes.NewReader(body))
+		r := newTestRequest(http.MethodPost, "/v1/streams/input/transactions", bytes.NewReader(body))
 		r.Header.Set("Authorization", "Bearer both")
 		w := serveTest(t, handler, r)
 		return w
 	}
 	w := post()
-	if w.Code != fh.StatusOK {
+	if w.Code != http.StatusOK {
 		t.Fatalf("transaction status=%d, body=%s", w.Code, w.Body.String())
 	}
 	var results []PublishResult
@@ -59,7 +59,7 @@ func TestStreamTransactionHTTPPermissionsAndConflict(t *testing.T) {
 		t.Fatalf("results=%v, error=%v", results, err)
 	}
 	w = post()
-	if w.Code != fh.StatusConflict || !errors.Is(ParseRemoteError(w.Code, w.Body.Bytes()), ErrOffsetConflict) {
+	if w.Code != http.StatusConflict || !errors.Is(ParseRemoteError(w.Code, w.Body.Bytes()), ErrOffsetConflict) {
 		t.Fatalf("stale transaction status=%d, body=%s", w.Code, w.Body.String())
 	}
 	messages, err := b.Store().ListQueue(context.Background(), "jobs", 10)
@@ -78,9 +78,9 @@ func TestStreamCommitAuthorizationNormalizesTrailingSlash(t *testing.T) {
 	acl := NewACL(AdminToken{Name: "reader", Token: "reader", Permissions: []string{PermissionStreamRead, PermissionStreamWrite, PermissionPublish}})
 	app := AdminServer{Broker: b, ACL: acl}.App()
 	for _, path := range []string{"/streams/input/commit/", "/v1/streams/input/commit/", "/streams/input/transactions/", "/v1/streams/input/transactions/"} {
-		req := newTestRequest(fh.MethodPOST, path, bytes.NewBufferString(`{}`))
+		req := newTestRequest(http.MethodPost, path, bytes.NewBufferString(`{}`))
 		req.Header.Set("Authorization", "Bearer reader")
-		if rec := serveTest(t, app, req); rec.Code != fh.StatusForbidden && rec.Code != fh.StatusNotFound {
+		if rec := serveTest(t, app, req); rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
 			t.Fatalf("%s without %q: status %d body %s", path, PermissionStreamCommit, rec.Code, rec.Body.String())
 		}
 	}

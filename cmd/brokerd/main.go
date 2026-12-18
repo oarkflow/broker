@@ -24,7 +24,6 @@ import (
 	"github.com/oarkflow/broker/cluster"
 	"github.com/oarkflow/broker/contrib/sqlitestore"
 	"github.com/oarkflow/broker/pkg/logger"
-	"github.com/oarkflow/fh"
 	"github.com/oarkflow/zlog"
 )
 
@@ -536,7 +535,7 @@ func main() {
 		go func() { serverErr <- listenerFailure{"amqp", amqpServer.Serve()} }()
 	}
 	var sse *broker.SSEServer
-	var sseHTTP *fh.App
+	var sseHTTP broker.HTTPApp
 	if *sseAddr != "" {
 		sse = broker.NewSSEServer(b, broker.SSEConfig{Path: *ssePath, ACL: admin.ACL, InsecureDev: *insecureDev})
 		sse.SetToken(*token)
@@ -548,7 +547,7 @@ func main() {
 		go func() { serverErr <- listenerFailure{"sse", broker.ListenHTTPApp(sseHTTP, *sseAddr, sseTLS)} }()
 	}
 	var webSocket *broker.RFC6455Server
-	var webSocketHTTP *fh.App
+	var webSocketHTTP broker.HTTPApp
 	if *webSocketAddr != "" {
 		webSocket = broker.NewRFC6455Server(b, broker.RFC6455Config{Path: *webSocketPath, ACL: admin.ACL, InsecureDev: *insecureDev, MaxMessageSize: *maxBody})
 		webSocketTLS, tlsErr := listenerTLSConfig(*tlsCert, *tlsKey, *clientCA, *requireClientCert)

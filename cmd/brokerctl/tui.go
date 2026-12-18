@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/oarkflow/broker"
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 type TUIScreen int
@@ -48,7 +48,7 @@ const (
 type TUIApp struct {
 	addr           string
 	token          string
-	client         *fh.Client
+	client         broker.HTTPClient
 	currentScreen  TUIScreen
 	mu             sync.Mutex
 	statusMsg      string
@@ -79,16 +79,16 @@ func (app *TUIApp) headers(contentType string) map[string]string {
 }
 
 func (app *TUIApp) fetchJSON(path string, target any) error {
-	resp, err := broker.SendHTTP(context.Background(), app.client, fh.MethodGET, app.addr+path, nil, app.headers(""))
+	resp, err := broker.SendHTTP(context.Background(), app.client, http.MethodGet, app.addr+path, nil, app.headers(""))
 	if err != nil {
 		return err
 	}
 	defer resp.Close()
-	if resp.StatusCode() != fh.StatusOK {
-		b, _ := io.ReadAll(resp.Reader())
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode(), string(b))
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(b))
 	}
-	return json.NewDecoder(resp.Reader()).Decode(target)
+	return json.NewDecoder(resp.Body).Decode(target)
 }
 
 func (app *TUIApp) postJSON(path string, body any, target any) error {
@@ -96,17 +96,17 @@ func (app *TUIApp) postJSON(path string, body any, target any) error {
 	if body != nil {
 		payload, _ = json.Marshal(body)
 	}
-	resp, err := broker.SendHTTP(context.Background(), app.client, fh.MethodPOST, app.addr+path, payload, app.headers("application/json"))
+	resp, err := broker.SendHTTP(context.Background(), app.client, http.MethodPost, app.addr+path, payload, app.headers("application/json"))
 	if err != nil {
 		return err
 	}
 	defer resp.Close()
-	if resp.StatusCode() >= 300 {
-		b, _ := io.ReadAll(resp.Reader())
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode(), string(b))
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(b))
 	}
 	if target != nil {
-		return json.NewDecoder(resp.Reader()).Decode(target)
+		return json.NewDecoder(resp.Body).Decode(target)
 	}
 	return nil
 }

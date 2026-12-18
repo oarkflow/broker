@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/oarkflow/broker"
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 // ---------------------------------------------------------------------
@@ -602,9 +602,9 @@ func TestClientErrorStatusPropagation(t *testing.T) {
 func TestClientFailoverAcrossBrokerURLs(t *testing.T) {
 	// First URL points at a server that always 500s; second is a real broker.
 	var hits int32
-	bad := newCatchAllServer(t, func(c fh.Ctx) error {
+	bad := newCatchAllServer(t, func(c broker.HTTPContext) error {
 		atomic.AddInt32(&hits, 1)
-		return c.Status(fh.StatusInternalServerError).SendString("down")
+		return c.Status(http.StatusInternalServerError).SendString("down")
 	})
 	defer bad.Close()
 	_, goodURL := newTestBrokerServer(t)
@@ -615,7 +615,7 @@ func TestClientFailoverAcrossBrokerURLs(t *testing.T) {
 		atomic.AddInt32(&reconnects, 1)
 	}}})
 
-	err := c.doJSON(context.Background(), fh.MethodGET, "/healthz", nil, nil)
+	err := c.doJSON(context.Background(), http.MethodGet, "/healthz", nil, nil)
 	if err != nil {
 		t.Fatalf("expected failover to the healthy broker to succeed: %v", err)
 	}
@@ -627,7 +627,7 @@ func TestClientFailoverAcrossBrokerURLs(t *testing.T) {
 	}
 
 	// Subsequent calls should stick to the now-known-good broker.
-	if err := c.doJSON(context.Background(), fh.MethodGET, "/healthz", nil, nil); err != nil {
+	if err := c.doJSON(context.Background(), http.MethodGet, "/healthz", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if atomic.LoadInt32(&hits) != 1 {
@@ -883,7 +883,7 @@ func TestRemoteErrorsAreTyped(t *testing.T) {
 		if remote.Code != "queue_not_found" {
 			t.Errorf("code = %q", remote.Code)
 		}
-		if remote.Status != fh.StatusNotFound {
+		if remote.Status != http.StatusNotFound {
 			t.Errorf("status = %d, want 404; the data plane flattened everything to 409", remote.Status)
 		}
 	})
@@ -932,7 +932,7 @@ func TestRemoteErrorsAreTyped(t *testing.T) {
 // A typed retryable error must be classifiable, which is what a follower-aware
 // client needs to redirect.
 func TestRemoteRetryClassification(t *testing.T) {
-	err := broker.ParseRemoteError(fh.StatusServiceUnavailable,
+	err := broker.ParseRemoteError(http.StatusServiceUnavailable,
 		[]byte(`{"error":{"code":"not_leader","message":"broker: not leader; leader is node 3","retryable":true,"class":"not_leader","details":{"leader":"node-3","leader_epoch":"7"}}}`))
 	if err == nil {
 		t.Fatal("expected a parsed error")
@@ -956,11 +956,11 @@ func TestRemoteRetryClassification(t *testing.T) {
 // A server that answers with plain text must still produce a usable error rather
 // than a confusing zero value.
 func TestRemoteErrorFallsBackToPlainText(t *testing.T) {
-	err := broker.ParseRemoteError(fh.StatusConflict, []byte("broker: something broke"))
+	err := broker.ParseRemoteError(http.StatusConflict, []byte("broker: something broke"))
 	if err != nil {
 		t.Fatalf("plain text should not parse as an envelope, got %+v", err)
 	}
-	got := remoteError(fh.StatusConflict, []byte("broker: something broke"))
+	got := remoteError(http.StatusConflict, []byte("broker: something broke"))
 	if got == nil || got.Error() == "" {
 		t.Fatal("expected a non-empty fallback error")
 	}

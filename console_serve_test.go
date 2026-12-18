@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/oarkflow/broker/console"
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 // The console must be reachable, must not be a way around auth, and must not be
@@ -33,7 +33,7 @@ func TestConsoleIsServedFromEmbeddedAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != fh.StatusOK {
+	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("console: got %d", resp.StatusCode)
 	}
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
@@ -53,7 +53,7 @@ func TestConsoleIsServedFromEmbeddedAssets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r.StatusCode != fh.StatusOK {
+		if r.StatusCode != http.StatusOK {
 			t.Fatalf("%s: got %d", asset, r.StatusCode)
 		}
 		if r.ContentLength == 0 {
@@ -118,18 +118,18 @@ func TestConsoleRequiresAdminAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == fh.StatusOK {
+	if resp.StatusCode == http.StatusOK {
 		t.Fatal("console served without a token; it must sit behind admin auth")
 	}
 
-	req, _ := newHTTPRequest(fh.MethodGET, srv.URL+"/console/", nil)
+	req, _ := newHTTPRequest(http.MethodGet, srv.URL+"/console/", nil)
 	req.Header.Set("Authorization", "Bearer secret-token")
 	ok, err := testHTTP.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ok.Body.Close()
-	if ok.StatusCode != fh.StatusOK {
+	if ok.StatusCode != http.StatusOK {
 		t.Fatalf("console with valid token: got %d", ok.StatusCode)
 	}
 }
@@ -149,7 +149,7 @@ func TestConsoleServesShellForUnknownSubpath(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != fh.StatusOK {
+	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("deep link: got %d", resp.StatusCode)
 	}
 }
@@ -170,7 +170,7 @@ func TestConsoleMissingAssetIs404(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != fh.StatusNotFound {
+	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("missing asset: got %d, want 404", resp.StatusCode)
 	}
 }
@@ -215,7 +215,7 @@ func TestConsoleEveryEndpointItCallsResolves(t *testing.T) {
 			t.Fatalf("%s: %v", p, err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != fh.StatusOK {
+		if resp.StatusCode != http.StatusOK {
 			t.Errorf("%s -> %d, console view would break", p, resp.StatusCode)
 		}
 	}
@@ -296,7 +296,7 @@ func TestConsoleDeclaredEndpointsExist(t *testing.T) {
 		// matched and wanted a parameter. Both still prove the route exists, which
 		// is the property under test. Only 404 (no route) and 5xx are failures.
 		switch code {
-		case fh.StatusOK, fh.StatusBadRequest, fh.StatusMethodNotAllowed:
+		case http.StatusOK, http.StatusBadRequest, http.StatusMethodNotAllowed:
 		default:
 			bad = append(bad, fmt.Sprintf("%s -> %d", path, code))
 		}

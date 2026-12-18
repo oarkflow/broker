@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 func TestOTLPExporterCollect(t *testing.T) {
@@ -106,16 +106,16 @@ func TestOTLPExporterHTTPTransmission(t *testing.T) {
 	var receivedPayload atomic.Pointer[OTLPExportRequest]
 	var receivedAuthHeader atomic.Pointer[string]
 
-	app := fh.New(fh.WithStartupBannerDisabled(true))
-	app.Post("/v1/metrics", func(c fh.Ctx) error {
-		auth := c.Get("Authorization")
+	app := NewHTTPApp(HTTPServerOptions{})
+	app.Post("/v1/metrics", func(c HTTPContext) error {
+		auth := c.Header("Authorization")
 		receivedAuthHeader.Store(&auth)
 		var req OTLPExportRequest
 		if err := json.Unmarshal(c.Body(), &req); err != nil {
-			return c.Status(fh.StatusBadRequest).SendString(err.Error())
+			return c.Status(http.StatusBadRequest).SendString(err.Error())
 		}
 		receivedPayload.Store(&req)
-		return c.SendStatus(fh.StatusOK)
+		return c.SendStatus(http.StatusOK)
 	})
 	server := newTestServer(t, app)
 	defer server.Close()
@@ -168,9 +168,9 @@ func TestOTLPExporterHTTPTransmission(t *testing.T) {
 
 func TestBrokerOTLPIntegration(t *testing.T) {
 	var exportCount atomic.Int32
-	server := newCatchAllServer(t, func(c fh.Ctx) error {
+	server := newCatchAllServer(t, func(c HTTPContext) error {
 		exportCount.Add(1)
-		return c.SendStatus(fh.StatusOK)
+		return c.SendStatus(http.StatusOK)
 	})
 	defer server.Close()
 

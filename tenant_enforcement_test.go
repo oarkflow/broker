@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 func TestTenantEnforcementStatsAndAudit(t *testing.T) {
@@ -58,10 +58,10 @@ func TestTenantEnforcementStatsAndAudit(t *testing.T) {
 
 	// 1. Stats endpoint check
 	// A) Superadmin sees both queues
-	reqSuper := newTestRequest(fh.MethodGET, "/stats", nil)
+	reqSuper := newTestRequest(http.MethodGet, "/stats", nil)
 	reqSuper.Header.Set("Authorization", "Bearer super-token")
 	recSuper := serveTest(t, handler, reqSuper)
-	if recSuper.Code != fh.StatusOK {
+	if recSuper.Code != http.StatusOK {
 		t.Fatalf("expected 200 from /stats for superadmin, got %d: %s", recSuper.Code, recSuper.Body.String())
 	}
 	var superStats struct {
@@ -78,10 +78,10 @@ func TestTenantEnforcementStatsAndAudit(t *testing.T) {
 	}
 
 	// B) User A sees ONLY tenant-a queues
-	reqA := newTestRequest(fh.MethodGET, "/stats", nil)
+	reqA := newTestRequest(http.MethodGet, "/stats", nil)
 	reqA.Header.Set("Authorization", "Bearer token-a")
 	recA := serveTest(t, handler, reqA)
-	if recA.Code != fh.StatusOK {
+	if recA.Code != http.StatusOK {
 		t.Fatalf("expected 200 from /stats for user-a, got %d", recA.Code)
 	}
 	var aStats struct {
@@ -105,10 +105,10 @@ func TestTenantEnforcementStatsAndAudit(t *testing.T) {
 	}
 
 	// Superadmin sees both
-	reqAuditSuper := newTestRequest(fh.MethodGET, "/audit", nil)
+	reqAuditSuper := newTestRequest(http.MethodGet, "/audit", nil)
 	reqAuditSuper.Header.Set("Authorization", "Bearer super-token")
 	recAuditSuper := serveTest(t, handler, reqAuditSuper)
-	if recAuditSuper.Code != fh.StatusOK {
+	if recAuditSuper.Code != http.StatusOK {
 		t.Fatalf("audit superadmin code: %d", recAuditSuper.Code)
 	}
 	var superAudit []AuditEvent
@@ -127,10 +127,10 @@ func TestTenantEnforcementStatsAndAudit(t *testing.T) {
 	}
 
 	// User A sees only tenant-a events
-	reqAuditA := newTestRequest(fh.MethodGET, "/audit", nil)
+	reqAuditA := newTestRequest(http.MethodGet, "/audit", nil)
 	reqAuditA.Header.Set("Authorization", "Bearer token-a")
 	recAuditA := serveTest(t, handler, reqAuditA)
-	if recAuditA.Code != fh.StatusOK {
+	if recAuditA.Code != http.StatusOK {
 		t.Fatalf("audit user-a code: %d", recAuditA.Code)
 	}
 	var aAudit []AuditEvent
@@ -180,10 +180,10 @@ func TestTenantEnforcementConsumersAndTasks(t *testing.T) {
 		TenantID:   "tenant-b", // trying to register for tenant-b with token-a
 	}
 	body, _ := json.Marshal(mismatchedReg)
-	req := newTestRequest(fh.MethodPOST, "/v1/consumers/register", bytes.NewReader(body))
+	req := newTestRequest(http.MethodPost, "/v1/consumers/register", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer token-a")
 	rec := serveTest(t, handler, req)
-	if rec.Code != fh.StatusForbidden {
+	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden when registering mismatched tenant consumer, got %d: %s", rec.Code, rec.Body.String())
 	}
 
@@ -194,10 +194,10 @@ func TestTenantEnforcementConsumersAndTasks(t *testing.T) {
 		TenantID:   "tenant-a",
 	}
 	body, _ = json.Marshal(validReg)
-	req = newTestRequest(fh.MethodPOST, "/v1/consumers/register", bytes.NewReader(body))
+	req = newTestRequest(http.MethodPost, "/v1/consumers/register", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer token-a")
 	rec = serveTest(t, handler, req)
-	if rec.Code != fh.StatusOK {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK registering valid consumer, got %d: %s", rec.Code, rec.Body.String())
 	}
 
@@ -208,18 +208,18 @@ func TestTenantEnforcementConsumersAndTasks(t *testing.T) {
 		TenantID:   "tenant-b",
 	}
 	body, _ = json.Marshal(regB)
-	req = newTestRequest(fh.MethodPOST, "/v1/consumers/register", bytes.NewReader(body))
+	req = newTestRequest(http.MethodPost, "/v1/consumers/register", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer token-b")
 	rec = serveTest(t, handler, req)
-	if rec.Code != fh.StatusOK {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK registering tenant-b consumer, got %d", rec.Code)
 	}
 
 	// 3. List consumers: user-a should only see c-good-a
-	req = newTestRequest(fh.MethodGET, "/v1/consumers", nil)
+	req = newTestRequest(http.MethodGet, "/v1/consumers", nil)
 	req.Header.Set("Authorization", "Bearer token-a")
 	rec = serveTest(t, handler, req)
-	if rec.Code != fh.StatusOK {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 listing consumers, got %d", rec.Code)
 	}
 	var consumersA []ConsumerInfo
@@ -229,10 +229,10 @@ func TestTenantEnforcementConsumersAndTasks(t *testing.T) {
 	}
 
 	// 4. Heartbeat: user-a cannot heartbeat tenant-b consumer
-	req = newTestRequest(fh.MethodPOST, "/v1/consumers/c-good-b/heartbeat", nil)
+	req = newTestRequest(http.MethodPost, "/v1/consumers/c-good-b/heartbeat", nil)
 	req.Header.Set("Authorization", "Bearer token-a")
 	rec = serveTest(t, handler, req)
-	if rec.Code != fh.StatusUnauthorized && rec.Code != fh.StatusForbidden && rec.Code != fh.StatusNotFound {
+	if rec.Code != http.StatusUnauthorized && rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 401/403/404 when user-a heartbeats user-b consumer, got %d", rec.Code)
 	}
 
@@ -243,10 +243,10 @@ func TestTenantEnforcementConsumersAndTasks(t *testing.T) {
 		"tenant_id": "tenant-b",
 	}
 	body, _ = json.Marshal(taskMismatched)
-	req = newTestRequest(fh.MethodPOST, "/v1/tasks/submit", bytes.NewReader(body))
+	req = newTestRequest(http.MethodPost, "/v1/tasks/submit", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer token-a")
 	rec = serveTest(t, handler, req)
-	if rec.Code != fh.StatusForbidden {
+	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 when submitting task with mismatched tenant, got %d", rec.Code)
 	}
 
@@ -257,10 +257,10 @@ func TestTenantEnforcementConsumersAndTasks(t *testing.T) {
 		"tenant_id": "tenant-a",
 	}
 	body, _ = json.Marshal(taskA)
-	req = newTestRequest(fh.MethodPOST, "/v1/tasks/submit", bytes.NewReader(body))
+	req = newTestRequest(http.MethodPost, "/v1/tasks/submit", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer token-a")
 	rec = serveTest(t, handler, req)
-	if rec.Code != fh.StatusOK {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 submitting task-a, got %d: %s", rec.Code, rec.Body.String())
 	}
 	var taskResp struct {
@@ -272,26 +272,26 @@ func TestTenantEnforcementConsumersAndTasks(t *testing.T) {
 	}
 
 	// User-b attempting to fetch user-a's task returns 404 (isolation)
-	req = newTestRequest(fh.MethodGET, "/v1/tasks/"+taskResp.ID, nil)
+	req = newTestRequest(http.MethodGet, "/v1/tasks/"+taskResp.ID, nil)
 	req.Header.Set("Authorization", "Bearer token-b")
 	rec = serveTest(t, handler, req)
-	if rec.Code != fh.StatusNotFound {
+	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 accessing other tenant's task, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// User-a can fetch its own task
-	req = newTestRequest(fh.MethodGET, "/v1/tasks/"+taskResp.ID, nil)
+	req = newTestRequest(http.MethodGet, "/v1/tasks/"+taskResp.ID, nil)
 	req.Header.Set("Authorization", "Bearer token-a")
 	rec = serveTest(t, handler, req)
-	if rec.Code != fh.StatusOK {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 accessing own task, got %d", rec.Code)
 	}
 
 	// List tasks: user-b sees 0 tasks, user-a sees 1 task
-	req = newTestRequest(fh.MethodGET, "/v1/tasks", nil)
+	req = newTestRequest(http.MethodGet, "/v1/tasks", nil)
 	req.Header.Set("Authorization", "Bearer token-b")
 	rec = serveTest(t, handler, req)
-	if rec.Code != fh.StatusOK {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("list tasks user-b code: %d", rec.Code)
 	}
 	var tasksB []any
@@ -300,10 +300,10 @@ func TestTenantEnforcementConsumersAndTasks(t *testing.T) {
 		t.Fatalf("expected 0 tasks for user-b, got %d", len(tasksB))
 	}
 
-	req = newTestRequest(fh.MethodGET, "/v1/tasks", nil)
+	req = newTestRequest(http.MethodGet, "/v1/tasks", nil)
 	req.Header.Set("Authorization", "Bearer token-a")
 	rec = serveTest(t, handler, req)
-	if rec.Code != fh.StatusOK {
+	if rec.Code != http.StatusOK {
 		t.Fatalf("list tasks user-a code: %d", rec.Code)
 	}
 	var tasksA []any

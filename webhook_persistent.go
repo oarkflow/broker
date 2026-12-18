@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/oarkflow/fh"
+	"net/http"
 )
 
 // WebhookAttempt records an individual delivery attempt for audit and replay.
@@ -27,7 +27,7 @@ type WebhookAttempt struct {
 
 // PersistentWebhookConfig configures the PersistentWebhookDispatcher.
 type PersistentWebhookConfig struct {
-	HTTPClient       *fh.Client
+	HTTPClient       HTTPClient
 	MaxAttempts      int
 	InitialBackoff   time.Duration
 	MaxBackoff       time.Duration
@@ -127,7 +127,7 @@ func (d *PersistentWebhookDispatcher) Dispatch(ctx context.Context, url string, 
 			}
 		}
 
-		resp, err := SendHTTP(ctx, d.cfg.HTTPClient, fh.MethodPOST, url, body, map[string]string{
+		resp, err := SendHTTP(ctx, d.cfg.HTTPClient, http.MethodPost, url, body, map[string]string{
 			"Content-Type":       "application/json",
 			"X-Notification-ID":  n.ID,
 			"X-Delivery-Attempt": fmt.Sprint(attempt),
@@ -150,7 +150,7 @@ func (d *PersistentWebhookDispatcher) Dispatch(ctx context.Context, url string, 
 			continue
 		}
 
-		att.StatusCode = resp.StatusCode()
+		att.StatusCode = resp.StatusCode
 		_ = resp.Close()
 
 		if resp.IsSuccess() {
@@ -161,7 +161,7 @@ func (d *PersistentWebhookDispatcher) Dispatch(ctx context.Context, url string, 
 		}
 
 		att.Success = false
-		att.Error = fmt.Sprintf("status code: %d", resp.StatusCode())
+		att.Error = fmt.Sprintf("status code: %d", resp.StatusCode)
 		lastErr = errors.New(att.Error)
 		d.recordAttempt(url, att)
 		cb.RecordFailure()
